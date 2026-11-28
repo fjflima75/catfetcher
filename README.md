@@ -49,6 +49,18 @@
 
 ## Install
 
+### Download (macOS 11+, Apple Silicon and Intel)
+
+Get `CatFetcher-<version>-macOS-universal.dmg` (or `.zip`) from the [latest release](https://github.com/fjflima75/catfetcher/releases/latest) and drag **CatFetcher** to Applications.
+
+The app is not notarized by Apple yet, so the first time macOS will block it. Either right-click the app → **Open** → **Open**, or run:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/CatFetcher.app
+```
+
+### Build from source
+
 You need a recent Rust toolchain ([rustup.rs](https://rustup.rs)).
 
 ```sh
@@ -90,13 +102,15 @@ cargo test      # unit tests + a local split-download integration test
 cargo clippy
 ```
 
+`scripts/package-macos.sh` builds the universal `CatFetcher.app` plus `.dmg`/`.zip` into `target/dist`.
+
 `catfetcher --screenshot out.png` renders one frame with demo data and exits. `catfetcher --write-icon icon.png` writes the 1024 px app icon.
 
 ## Limitations
 
 - No BitTorrent support
 - The smart speed schedule doesn't watch which other apps are running
-- Not yet signed or notarized for macOS; build from source
+- Not notarized by Apple yet (see Install)
 
 ## Credits
 
