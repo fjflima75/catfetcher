@@ -1,0 +1,107 @@
+<p align="center">
+  <img src="assets/catfetcher-icon.png" width="128" alt="CatFetcher icon">
+</p>
+
+<h1 align="center">CatFetcher</h1>
+
+<p align="center">
+  A fast, native download manager for macOS (and Linux), written in Rust with <a href="https://github.com/emilk/egui">egui</a>.
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/main.png" width="720" alt="CatFetcher main window">
+</p>
+
+## Features
+
+**Downloading**
+- Split downloads: up to 20 threads per file, with dynamic re-splitting when a part finishes early
+- Pause, resume and automatic retry with back-off (1, 2, 4 … 60 s)
+- Global and per-download speed limits, plus a smart speed schedule (weekdays and time window)
+- Scheduler: start and stop downloads at set times, optionally quit when everything finishes
+- Checksum verification (SHA-256 / MD5)
+- HTTP proxy support and selectable user agent
+- Optional "keep the Mac awake" while downloading, with a notification when done
+
+**Adding links**
+- Paste one or many links at once, or drag and drop
+- Clipboard link watching
+- **Grab Links**: give it a web page and it collects every file link, sorted into Video, Music, Pictures, Archives & apps, Documents and Pages
+- Import links from `.txt`, `.html`, `.csv` or `.md`, and export the list
+
+**Organising**
+- Sidebar with status filters (Downloading, Paused, Scheduled, Finished, Failed)
+- Automatic tags by file type (application, movie, music, picture, other) and your own tags
+- Favourites and saved views (filter + tag + search)
+- Command palette (`⌘K`) with fuzzy search over every action, view, tag and download
+- Activity history (bell) and undo for removing downloads (`⌘Z`)
+- **Insights** (`⌘2`): total downloaded, average speed, success rate, files per day, space by type, top websites
+
+**Look and accessibility**
+- Light, Dark, or Match system appearance; compact or comfortable rows; reduce motion
+- WCAG AA contrast, visible focus rings, screen-reader labels on custom controls
+- Full keyboard control
+
+<p align="center">
+  <img src="docs/screenshots/insights.png" width="49%" alt="Insights view">
+  <img src="docs/screenshots/dark.png" width="49%" alt="Dark mode">
+</p>
+
+## Install
+
+You need a recent Rust toolchain ([rustup.rs](https://rustup.rs)).
+
+```sh
+git clone https://github.com/fjflima75/catfetcher.git
+cd catfetcher
+cargo build --release
+./target/release/catfetcher
+```
+
+On Linux, egui needs the usual X11/Wayland development libraries for your distribution.
+
+## Keyboard shortcuts
+
+| Keys | Action |
+|---|---|
+| `⌘K` | Command palette |
+| `⌘V` | Add links from the clipboard |
+| `⌘F` | Filter the list |
+| `⌘\` | Show / hide the sidebar |
+| `⌘2` | Insights |
+| `↑` `↓` | Move selection |
+| `Space` | Start / stop selected |
+| `⌘I` | Get info |
+| `Delete` | Remove from list |
+| `⌘Z` | Undo remove |
+| `⌘A` | Select all |
+| `Esc` | Clear selection |
+
+## Data
+
+Your download list, settings, tags and activity history are stored locally in the app's data folder (`CatFetcher` under your system's application data directory). Nothing is sent anywhere except the downloads you start.
+
+Note: passwords entered for protected downloads are saved in the local list without encryption.
+
+## Development
+
+```sh
+cargo test      # unit tests + a local split-download integration test
+cargo clippy
+```
+
+`catfetcher --screenshot out.png` renders one frame with demo data and exits. `catfetcher --write-icon icon.png` writes the 1024 px app icon.
+
+## Limitations
+
+- No BitTorrent support
+- The smart speed schedule doesn't watch which other apps are running
+- Not yet signed or notarized for macOS; build from source
+
+## Credits
+
+Built by [@fjflima75](https://github.com/fjflima75) together with Claude (Anthropic).
+
+## License
+
+[MIT](LICENSE)
