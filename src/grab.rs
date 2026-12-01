@@ -33,12 +33,12 @@ impl Kind {
     }
     pub fn color(self) -> Color32 {
         match self {
-            Kind::Video => Color32::from_rgb(150, 88, 214),
-            Kind::Audio => Color32::from_rgb(232, 82, 126),
-            Kind::Image => Color32::from_rgb(42, 178, 110),
-            Kind::Archive => Color32::from_rgb(36, 140, 222),
-            Kind::Document => Color32::from_rgb(240, 152, 46),
-            Kind::Page => Color32::from_rgb(128, 138, 152),
+            Kind::Video => Color32::from_rgb(132, 70, 200),
+            Kind::Audio => Color32::from_rgb(196, 44, 98),
+            Kind::Image => Color32::from_rgb(18, 124, 72),
+            Kind::Archive => Color32::from_rgb(20, 108, 196),
+            Kind::Document => Color32::from_rgb(168, 96, 0),
+            Kind::Page => Color32::from_rgb(96, 106, 120),
         }
     }
 }
@@ -111,6 +111,9 @@ impl GrabState {
 
 /// Text that looks like a web page rather than a file: no file ending, or .html, .php and the like.
 pub fn looks_like_page(url: &str) -> bool {
+    if !url.to_ascii_lowercase().starts_with("http") {
+        return false;
+    }
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let after = path.split_once("://").map(|x| x.1).unwrap_or(path);
     let Some((_, rest)) = after.split_once('/') else { return true };
@@ -146,6 +149,9 @@ pub fn resolve(base: &str, raw: &str) -> Option<String> {
         || ["javascript:", "mailto:", "tel:", "data:", "blob:", "about:"].iter().any(|p| lower.starts_with(p))
     {
         return None;
+    }
+    if lower.starts_with("magnet:") {
+        return Some(r);
     }
     let full = if lower.starts_with("http://") || lower.starts_with("https://") {
         r
@@ -252,8 +258,10 @@ pub fn parse_links(page_url: &str, html: &str) -> Vec<GrabItem> {
         let path = url.split(['?', '#']).next().unwrap_or(&url);
         let last = path.rsplit('/').next().unwrap_or("");
         let ext = last.rsplit_once('.').map(|x| x.1.to_lowercase()).filter(|e| e.len() <= 5 && e.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or_default();
+        let magnet = url.starts_with("magnet:");
+        let ext = if magnet { "torrent".to_string() } else { ext };
         let kind = kind_of(&ext);
-        items.push(GrabItem { host: host_of(&url), url, name, ext, kind, text, checked: kind != Kind::Page });
+        items.push(GrabItem { host: if magnet { "magnet link".into() } else { host_of(&url) }, url, name, ext, kind, text, checked: kind != Kind::Page });
     };
     let mut pos = 0;
     while let Some(i) = lower[pos..].find('<') {
@@ -440,7 +448,7 @@ impl App {
                         do_fetch = true;
                     }
                     let label = if g.items.is_empty() { "Find Links" } else { "Reload" };
-                    if ui.add_enabled(!g.loading, egui::Button::new(RichText::new(label).color(Color32::WHITE)).fill(p.accent).min_size(vec2(96.0, 24.0))).clicked() {
+                    if ui.add_enabled(!g.loading, egui::Button::new(RichText::new(label).color(Color32::WHITE)).fill(p.button).min_size(vec2(96.0, 24.0))).clicked() {
                         do_fetch = true;
                     }
                 });
@@ -575,7 +583,7 @@ impl App {
                     ui.label(RichText::new(format!("Saves to {}", folder)).small().color(p.sub));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let label = if chosen == 1 { "Download 1 File".to_string() } else { format!("Download {} Files", chosen) };
-                        let b = egui::Button::new(RichText::new(label).color(Color32::WHITE)).fill(p.accent).min_size(vec2(150.0, 28.0));
+                        let b = egui::Button::new(RichText::new(label).color(Color32::WHITE)).fill(p.button).min_size(vec2(150.0, 28.0));
                         if ui.add_enabled(chosen > 0, b).clicked() {
                             let page = if g.loaded_url.is_empty() { g.page_url.clone() } else { g.loaded_url.clone() };
                             download = Some(visible.iter().filter(|i| g.items[**i].checked).map(|i| (g.items[*i].url.clone(), page.clone())).collect());
@@ -617,7 +625,7 @@ mod tests {
             <a href="../docs/manual.pdf">Manual <b>PDF</b></a>
             <img src="//cdn.ex.com/pic.jpg" alt="Photo">
             <a href="https://other.org/app.dmg">App</a>
-            <a href="about.html">About</a>
+            <a href="magnet:?xt=urn:btih:cab507494d02ebb1178b38f2e9d7be299c86b862&amp;dn=Big">Torrent</a><a href="about.html">About</a>
             <a href="javascript:void(0)">x</a> <a href="#top">top</a>
             <script>var u = "https://ex.com/extra/pack.zip";</script>
         </body></html>"##;
@@ -631,6 +639,8 @@ mod tests {
         assert!(urls.contains(&"https://ex.com/files/about.html"));
         assert!(urls.contains(&"https://ex.com/extra/pack.zip"));
         assert!(!urls.iter().any(|u| u.contains("javascript") || u.ends_with("#top")));
+        let mag = items.iter().find(|i| i.url.starts_with("magnet:")).unwrap();
+        assert!(mag.ext == "torrent" && mag.kind == Kind::Archive && mag.url.ends_with("&dn=Big"));
         let song = items.iter().find(|i| i.ext == "mp3").unwrap();
         assert_eq!(song.kind, Kind::Audio);
         assert_eq!(song.text, "My Song");

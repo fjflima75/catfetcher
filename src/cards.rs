@@ -9,22 +9,31 @@ use std::sync::atomic::Ordering;
 pub fn status_color(s: Status, p: &Pal) -> Color32 {
     match s {
         Status::Active => p.accent,
-        Status::Queued => Color32::from_rgb(214, 134, 30),
-        Status::Scheduled => Color32::from_rgb(142, 92, 214),
+        Status::Queued => p.warning,
+        Status::Scheduled => p.violet,
+        Status::Seeding => p.success,
         Status::Failed => p.danger,
         Status::Paused | Status::Finished => p.sub,
     }
 }
 
+pub fn ratio(sent: u64, size: u64) -> f64 {
+    if size == 0 {
+        0.0
+    } else {
+        sent as f64 / size as f64
+    }
+}
+
 fn type_color(ext: &str) -> Color32 {
     match ext {
-        "zip" | "rar" | "7z" | "gz" | "tar" | "dmg" | "pkg" | "exe" | "app" | "iso" => Color32::from_rgb(36, 140, 222),
-        "mp3" | "m4a" | "flac" | "wav" | "aac" | "ogg" | "wma" => Color32::from_rgb(232, 82, 126),
-        "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" | "wmv" | "flv" => Color32::from_rgb(150, 88, 214),
-        "pdf" => Color32::from_rgb(222, 70, 58),
-        "doc" | "docx" | "txt" | "xls" | "xlsx" | "odf" | "ppt" | "pptx" | "csv" => Color32::from_rgb(240, 152, 46),
-        "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "tiff" | "heic" | "svg" => Color32::from_rgb(42, 178, 110),
-        _ => Color32::from_rgb(128, 138, 152),
+        "zip" | "rar" | "7z" | "gz" | "tar" | "dmg" | "pkg" | "exe" | "app" | "iso" | "bt" => Color32::from_rgb(20, 108, 196),
+        "mp3" | "m4a" | "flac" | "wav" | "aac" | "ogg" | "wma" => Color32::from_rgb(196, 44, 98),
+        "mp4" | "mkv" | "mov" | "avi" | "webm" | "m4v" | "wmv" | "flv" => Color32::from_rgb(132, 70, 200),
+        "pdf" => Color32::from_rgb(196, 46, 38),
+        "doc" | "docx" | "txt" | "xls" | "xlsx" | "odf" | "ppt" | "pptx" | "csv" => Color32::from_rgb(168, 96, 0),
+        "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "tiff" | "heic" | "svg" => Color32::from_rgb(18, 124, 72),
+        _ => Color32::from_rgb(96, 106, 120),
     }
 }
 
@@ -57,8 +66,13 @@ pub fn paint_parts(ui: &Ui, bar: Rect, t: &Task, col: Color32, track: Color32) {
     if t.total == 0 {
         return;
     }
-    if t.status == Status::Finished {
+    if t.is_done() {
         painter.rect_filled(bar, bar.height() / 2.0, col);
+        return;
+    }
+    if t.torrent.is_some() {
+        let r = Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * t.progress(), bar.bottom()));
+        painter.rect_filled(r, bar.height() / 2.0, col);
         return;
     }
     for s in t.segments.iter().filter(|s| s.done > 0) {
@@ -102,7 +116,7 @@ impl App {
 
         let right_w = if hovered { 140.0 } else { 104.0 };
         let name_w = rect.width() - 53.0 - right_w;
-        let finished = t.status == Status::Finished;
+        let finished = t.is_done();
         let name_font = FontId::proportional(if compact { 13.5 } else { 14.0 });
         // In compact rows the name gets about 55% of the line and the details follow it.
         let name_g = elide(ui, &t.display_name(), name_font, p.text, if compact { name_w * 0.55 } else { name_w });
@@ -122,18 +136,24 @@ impl App {
                 }
                 s
             }
+            Status::Seeding => {
+                let (up, peers) = job.as_ref().map(|j| { let l = j.torrent.lock().unwrap(); (l.up_bps, l.peers) }).unwrap_or_default();
+                let sent = t.torrent.as_ref().map(|x| x.uploaded).unwrap_or(0);
+                format!("{}  ·  ↑ {}  ·  ratio {:.2}  ·  {} peer{}", fmt_bytes(t.total), fmt_speed(up as f64), ratio(sent, t.total), peers, if peers == 1 { "" } else { "s" })
+            }
             Status::Active => {
                 let phase = job.as_ref().map(|j| j.phase.lock().unwrap().clone()).unwrap_or_default();
                 let threads = job.as_ref().map(|j| j.active_threads.load(Ordering::Relaxed)).unwrap_or(0);
                 if t.total > 0 && t.downloaded > 0 {
                     let left = if speed > 1.0 { t.total.saturating_sub(t.downloaded) as f64 / speed } else { f64::NAN };
                     format!(
-                        "{} of {}  ·  {}  ·  {} left  ·  {} thread{}",
+                        "{} of {}  ·  {}  ·  {} left  ·  {} {}{}",
                         fmt_bytes(t.downloaded),
                         fmt_bytes(t.total),
                         fmt_speed(speed),
                         fmt_duration(left),
                         threads,
+                        if t.torrent.is_some() { "peer" } else { "thread" },
                         if threads == 1 { "" } else { "s" }
                     )
                 } else if t.downloaded > 0 {
@@ -210,7 +230,7 @@ impl App {
                 reveal(&t.final_path());
             }
             let (g, tip) = match t.status {
-                Status::Active | Status::Queued => (Glyph::Pause, "Stop"),
+                Status::Active | Status::Queued | Status::Seeding => (Glyph::Pause, "Stop"),
                 Status::Finished => (Glyph::Retry, "Download again"),
                 Status::Failed => (Glyph::Retry, "Try again"),
                 _ => (Glyph::Play, "Start"),
@@ -218,7 +238,7 @@ impl App {
             if round_button(ui, b1, Id::NULL.with(("act", id)), g, p, true).on_hover_text(tip).clicked() {
                 button_clicked = true;
                 match t.status {
-                    Status::Active | Status::Queued => self.stop_task(id),
+                    Status::Active | Status::Queued | Status::Seeding => self.stop_task(id),
                     Status::Finished => self.redownload(id),
                     _ => self.start_task(id),
                 }
@@ -265,7 +285,7 @@ impl App {
         if resp.double_clicked() && !button_clicked {
             match t.status {
                 Status::Finished => open_file(&t.final_path()),
-                Status::Active | Status::Queued => self.stop_task(id),
+                Status::Active | Status::Queued | Status::Seeding => self.stop_task(id),
                 _ => self.start_task(id),
             }
         }
@@ -339,7 +359,7 @@ impl App {
     fn task_menu(&mut self, ui: &mut Ui, t: &Task) {
         let id = t.id;
         match t.status {
-            Status::Active | Status::Queued => {
+            Status::Active | Status::Queued | Status::Seeding => {
                 if ui.button("Stop").clicked() {
                     self.stop_task(id);
                     ui.close();
@@ -407,7 +427,14 @@ impl App {
                 }
             }
         });
-        if t.status == Status::Finished {
+        if t.is_done() && crate::extras::is_zip(&t.final_path()) {
+            let busy = self.extras.unpacking.contains(&id);
+            if ui.add_enabled(!busy, egui::Button::new(if busy { "Extracting…" } else { "Extract Zip" })).clicked() {
+                self.extract_task(id);
+                ui.close();
+            }
+        }
+        if t.is_done() {
             ui.menu_button("Verify Checksum", |ui| {
                 if ui.button("SHA-256").clicked() {
                     self.verify_hash(id, HashKind::Sha256);
@@ -419,7 +446,7 @@ impl App {
                 }
             });
         }
-        if t.status != Status::Active && ui.button("Download Again").clicked() {
+        if !matches!(t.status, Status::Active | Status::Seeding) && ui.button(if t.torrent.is_some() { "Check and Download Again" } else { "Download Again" }).clicked() {
             self.redownload(id);
             ui.close();
         }
@@ -445,12 +472,16 @@ impl App {
         let threads = self.jobs.get(&id).map(|j| j.active_threads.load(Ordering::Relaxed)).unwrap_or(0);
         let mut open = true;
         let mut action: Option<&str> = None;
+        let job_now = self.jobs.get(&id).cloned();
+        let mut file_change: Option<Vec<bool>> = None;
         egui::Window::new("Download Info")
             .id(Id::NULL.with("info_window"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(470.0)
+            .vscroll(true)
+            .max_height(ctx.content_rect().height() - 90.0)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(34.0, 36.0), Sense::hover());
@@ -467,7 +498,7 @@ impl App {
                 ui.label(
                     RichText::new(if parts > 1 {
                         format!("Split into {} parts{}", parts, if threads > 0 { format!(" · {} working now", threads) } else { String::new() })
-                    } else if t.status == Status::Finished {
+                    } else if t.is_done() {
                         "Complete".to_string()
                     } else {
                         "One part".to_string()
@@ -498,7 +529,9 @@ impl App {
                     if t.elapsed_secs > 0.5 {
                         row(ui, "Time spent:", fmt_duration(t.elapsed_secs));
                     }
-                    row(ui, "Threads:", format!("up to {}", t.threads));
+                    if t.torrent.is_none() {
+                        row(ui, "Threads:", format!("up to {}", t.threads));
+                    }
                     if !t.segments.is_empty() {
                         row(ui, "Resuming:", if t.ranges { "supported by the server".into() } else { "not supported by the server".into() });
                     }
@@ -526,6 +559,9 @@ impl App {
                         row(ui, "Last problem:", t.error.clone());
                     }
                 });
+                if t.torrent.is_some() {
+                    crate::torrentui::info_section(ui, &t, job_now.as_ref(), p, &mut file_change);
+                }
                 ui.add_space(6.0);
                 egui::CollapsingHeader::new("Messages").default_open(false).show(ui, |ui| {
                     egui::ScrollArea::vertical().max_height(120.0).stick_to_bottom(true).show(ui, |ui| {
@@ -537,7 +573,7 @@ impl App {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     match t.status {
-                        Status::Active | Status::Queued => {
+                        Status::Active | Status::Queued | Status::Seeding => {
                             if ui.button("Stop").clicked() {
                                 action = Some("stop");
                             }
@@ -564,6 +600,9 @@ impl App {
                     }
                 });
             });
+        if let Some(w) = file_change {
+            self.choose_torrent_files(id, w);
+        }
         match action {
             Some("stop") => self.stop_task(id),
             Some("start") => self.start_task(id),

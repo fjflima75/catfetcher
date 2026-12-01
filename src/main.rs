@@ -2,6 +2,7 @@ mod app;
 mod cards;
 mod design;
 mod engine;
+mod extras;
 mod features;
 mod grab;
 mod icon;
@@ -10,6 +11,8 @@ mod listview;
 mod model;
 mod palette;
 mod sidebar;
+mod torrent;
+mod torrentui;
 mod ui;
 mod windows;
 

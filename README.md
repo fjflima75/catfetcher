@@ -21,13 +21,24 @@
 - Scheduler: start and stop downloads at set times, optionally quit when everything finishes
 - Checksum verification (SHA-256 / MD5)
 - HTTP proxy support and selectable user agent
+- Continue a stopped download from a replacement link (only the file size is compared)
+- Disk space check before downloading
 - Optional "keep the Mac awake" while downloading, with a notification when done
 
+**Torrents**
+- Magnet links and `.torrent` files (`⌘O`, drag and drop, or a watched folder), with a choice of files
+- Pause and resume, peer and upload limits, and sharing up to a ratio you set (1.0 by default)
+- Create torrents from a file or folder (hidden files are included; the window warns you)
+
 **Adding links**
+- Numbered links: `photo[01-20].jpg` adds 20 downloads
 - Paste one or many links at once, or drag and drop
 - Clipboard link watching
 - **Grab Links**: give it a web page and it collects every file link, sorted into Video, Music, Pictures, Archives & apps, Documents and Pages
 - Import links from `.txt`, `.html`, `.csv` or `.md`, and export the list
+
+**When a download finishes**
+- Extract zip files, or open the file (both off until you turn them on)
 
 **Organising**
 - Sidebar with status filters (Downloading, Paused, Scheduled, Finished, Failed)
@@ -39,7 +50,7 @@
 
 **Look and accessibility**
 - Light, Dark, or Match system appearance; compact or comfortable rows; reduce motion
-- WCAG AA contrast, visible focus rings, screen-reader labels on custom controls
+- Main text colours tested for 4.5:1 contrast, visible focus rings, screen-reader labels on custom controls
 - Full keyboard control
 
 <p align="center">
@@ -91,9 +102,13 @@ On Linux, egui needs the usual X11/Wayland development libraries for your distri
 
 ## Data
 
-Your download list, settings, tags and activity history are stored locally in the app's data folder (`CatFetcher` under your system's application data directory). Nothing is sent anywhere except the downloads you start.
+Your download list, settings, tags and activity history are stored locally in the app's data folder (`CatFetcher` under your system's application data directory). Nothing is sent anywhere except for the downloads and torrents you start.
 
 Note: passwords entered for protected downloads are saved in the local list without encryption.
+
+### Torrents and privacy
+
+Other people in a torrent can see your IP address, and CatFetcher's HTTP proxy setting does **not** apply to torrents. Sharing (seeding) is on by default, as are DHT and local peer discovery. You can change these in Preferences › Torrents.
 
 ## Development
 
@@ -108,7 +123,8 @@ cargo clippy
 
 ## Limitations
 
-- No BitTorrent support
+- No torrent search, and `.torrent` files cannot be opened from Finder yet
+- Only zip files can be extracted
 - The smart speed schedule doesn't watch which other apps are running
 - Not notarized by Apple yet (see Install)
 

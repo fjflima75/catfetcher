@@ -55,11 +55,11 @@ impl App {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let in_list = self.view == View::List;
             let plain = !self.only_fav && self.tag_filter.is_none();
-            let glyphs = [Glyph::Layers, Glyph::Down, Glyph::Pause, Glyph::Clock, Glyph::Check, Glyph::Alert];
+            let glyphs = [Glyph::Layers, Glyph::Down, Glyph::Pause, Glyph::Clock, Glyph::Check, Glyph::Up, Glyph::Alert];
             for (f, g) in Filter::ALL.iter().zip(glyphs) {
                 let n = self.st.tasks.iter().filter(|t| f.matches(t.status)).count();
-                if *f == Filter::Failed && n == 0 {
-                    continue; // only show "Failed" when something failed
+                if matches!(f, Filter::Failed | Filter::Seeding) && n == 0 {
+                    continue; // only shown when there is something in them
                 }
                 let sel = in_list && plain && self.filter == *f;
                 if self.nav_item(ui, Id::NULL.with(("nav", f.label())), Some(g), None, f.label(), Some(n), sel, p).clicked() {

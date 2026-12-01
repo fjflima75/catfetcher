@@ -17,11 +17,19 @@ pub enum Filter {
     Scheduled,
     Finished,
     Failed,
+    Seeding,
 }
 
 impl Filter {
-    pub const ALL: [Filter; 6] =
-        [Filter::All, Filter::Downloading, Filter::Paused, Filter::Scheduled, Filter::Finished, Filter::Failed];
+    pub const ALL: [Filter; 7] = [
+        Filter::All,
+        Filter::Downloading,
+        Filter::Paused,
+        Filter::Scheduled,
+        Filter::Finished,
+        Filter::Seeding,
+        Filter::Failed,
+    ];
     pub fn label(self) -> &'static str {
         match self {
             Filter::All => "All",
@@ -30,6 +38,7 @@ impl Filter {
             Filter::Scheduled => "Scheduled",
             Filter::Finished => "Finished",
             Filter::Failed => "Failed",
+            Filter::Seeding => "Seeding",
         }
     }
     pub fn matches(self, s: Status) -> bool {
@@ -38,7 +47,8 @@ impl Filter {
             Filter::Downloading => matches!(s, Status::Active | Status::Queued),
             Filter::Paused => s == Status::Paused,
             Filter::Scheduled => s == Status::Scheduled,
-            Filter::Finished => s == Status::Finished,
+            Filter::Finished => matches!(s, Status::Finished | Status::Seeding),
+            Filter::Seeding => s == Status::Seeding,
             Filter::Failed => s == Status::Failed,
         }
     }
@@ -74,6 +84,9 @@ pub struct TaskForm {
     pub speed_limit: u64,
     pub hash_kind: HashKind,
     pub hash: String,
+    pub open_when_done: bool,
+    /// Editing only: continue from what's here when the link changes.
+    pub keep_progress: bool,
     pub error: String,
 }
 
@@ -82,6 +95,8 @@ pub struct Meter {
     pub last_bytes: u64,
     pub last_time: Option<Instant>,
     pub speed: f64,
+    /// Torrents: what had been uploaded before this run.
+    pub base_up: u64,
 }
 
 pub struct App {
@@ -129,6 +144,12 @@ pub struct App {
     pub focus_search: bool,
     pub naming_view: Option<String>,
     pub style_key: Option<(bool, bool)>,
+    pub extras: crate::extras::Extras,
+    pub hub: Option<Arc<crate::torrent::Hub>>,
+    pub add_torrent: Option<crate::torrentui::AddTorrent>,
+    /// The download limit in force, in bytes per second (0 = none).
+    pub limit_bps: u64,
+    pub undo_at: Instant,
     pub cat_phase: f32,
     /// Check pictures only: pretend this download speed so the running cat can be seen.
     pub preview_speed: Option<f64>,
@@ -147,10 +168,11 @@ impl App {
         if st.next_id == 0 {
             st.next_id = 1;
         }
-        if screenshot.is_some() && st.tasks.is_empty() && std::env::var_os("CATFETCHER_EMPTY").is_none() {
+        // Sample rows, only when a developer asks for them: a plain check picture shows the real list.
+        if screenshot.is_some() && st.tasks.is_empty() && std::env::var_os("CATFETCHER_DEMO_MANY").is_some() {
             st.tasks.push(demo_task(st.next_id));
             st.next_id += 1;
-            if std::env::var_os("CATFETCHER_DEMO_MANY").is_some() {
+            {
                 // Extra sample rows (never saved) for checking how each state looks.
                 let samples = [
                     ("Holiday-Video-4K.mp4", Status::Paused, 1_400_000_000u64, 0.46f64, ""),
@@ -228,6 +250,11 @@ impl App {
             focus_search: false,
             naming_view: None,
             style_key: None,
+            extras: Default::default(),
+            hub: None,
+            add_torrent: None,
+            limit_bps: 0,
+            undo_at: Instant::now(),
             cat_phase: 0.0,
             preview_speed: None,
             confirm_delete: None,
@@ -257,6 +284,36 @@ impl App {
             }
             "newtask" => {
                 app.form = Some(app.blank_form("https://example.com/files/report.pdf\nhttps://example.com/files/photos.zip".into()));
+            }
+            "add-torrent" | "torrent" => {
+                let f = |p: &str, l: u64| crate::torrent::MetaFile { path: p.into(), len: l };
+                let meta = crate::torrent::Meta {
+                    hash: "cab507494d02ebb1178b38f2e9d7be299c86b862".into(),
+                    name: "Field Recordings".into(),
+                    files: vec![f("Disc 1/forest.flac", 210_000_000), f("Disc 1/river.flac", 184_000_000), f("notes.pdf", 900_000)],
+                    multi: true,
+                };
+                let a = crate::torrentui::AddTorrent { wanted: vec![true, true, false], meta, bytes: vec![], folder: "~/Downloads".into(), start: true, error: String::new() };
+                if preview == "torrent" {
+                    if let Ok(id) = app.add_torrent_task(&a) {
+                        if let Some(t) = app.task_mut(id) {
+                            t.status = Status::Seeding;
+                            t.downloaded = t.total;
+                            if let Some(i) = t.torrent.as_mut() {
+                                i.uploaded = 126_000_000;
+                            }
+                        }
+                        app.info_task = Some(id);
+                    }
+                } else {
+                    app.add_torrent = Some(a);
+                }
+            }
+            "create-torrent" => app.extras.create = Some(crate::extras::CreateTorrent::new(PathBuf::from("/Example/Field Recordings"))),
+            "pattern" => app.form = Some(app.blank_form("https://example.com/photos/IMG_[001-024].jpg".into())),
+            "torrent-prefs" => {
+                app.show_prefs = true;
+                app.prefs_tab = 6;
             }
             "palette" => app.palette = Some(crate::palette::PaletteState::default()),
             "insights" => app.view = crate::features::View::Insights,
@@ -351,6 +408,8 @@ impl App {
             speed_limit: 0,
             hash_kind: HashKind::None,
             hash: String::new(),
+            open_when_done: false,
+            keep_progress: true,
             error: String::new(),
         }
     }
@@ -376,6 +435,8 @@ impl App {
             speed_limit: t.speed_limit,
             hash_kind: t.hash_kind,
             hash: t.hash_expected.clone(),
+            open_when_done: t.open_when_done,
+            keep_progress: true,
             error: String::new(),
         })
     }
@@ -392,7 +453,7 @@ impl App {
             return;
         }
         // One web page address (not a file): list the files it links to instead.
-        if links.len() == 1 && crate::grab::looks_like_page(&links[0]) {
+        if links.len() == 1 && !crate::extras::is_pattern(&links[0]) && crate::grab::looks_like_page(&links[0]) {
             self.open_grab(&links[0]);
             return;
         }
@@ -409,10 +470,10 @@ impl App {
     pub fn add_links_from_text(&mut self, text: &str) -> usize {
         let links = extract_links(text);
         if links.is_empty() {
-            self.note("No links found. Links start with http:// or https://");
+            self.note("No links found. Links start with http://, https:// or magnet:");
             return 0;
         }
-        if links.len() == 1 && crate::grab::looks_like_page(&links[0]) {
+        if links.len() == 1 && !crate::extras::is_pattern(&links[0]) && crate::grab::looks_like_page(&links[0]) {
             self.open_grab(&links[0]);
             return 1;
         }
@@ -454,7 +515,16 @@ impl App {
 
     /// Returns false (and sets the form error) when the form can't be applied.
     pub fn apply_form(&mut self, mut f: TaskForm) -> bool {
-        let links = extract_links(&f.urls);
+        // Patterns are written out for new downloads; an edited link is taken literally.
+        let found = if f.edit.is_some() { Ok(extract_links(&f.urls)) } else { crate::extras::expand_links(&f.urls) };
+        let links = match found {
+            Ok(l) => l,
+            Err(e) => {
+                f.error = e;
+                self.form = Some(f);
+                return false;
+            }
+        };
         if links.is_empty() {
             f.error = "You have entered an invalid or empty link. Please correct and try again.".into();
             self.form = Some(f);
@@ -472,14 +542,24 @@ impl App {
         };
         if let Some(id) = f.edit {
             let was_running = self.jobs.contains_key(&id);
+            if was_running && self.task(id).map(|t| t.url != links[0]).unwrap_or(false) {
+                f.error = "Stop this download before changing its link.".into();
+                self.form = Some(f);
+                return false;
+            }
             if let Some(t) = self.task_mut(id) {
                 if t.url != links[0] {
+                    t.torrent = crate::torrent::is_source(&links[0])
+                        .then(|| TorrentInfo { hash: crate::torrent::magnet_hash(&links[0]).unwrap_or_default(), ..Default::default() });
+                    let keep = f.keep_progress && t.ranges && t.downloaded > 0 && t.torrent.is_none();
                     t.url = links[0].clone();
-                    t.segments.clear();
-                    t.downloaded = 0;
-                    t.total = 0;
+                    if !keep {
+                        t.segments.clear();
+                        t.downloaded = 0;
+                        t.total = 0;
+                    }
                 }
-                if !f.rename.trim().is_empty() && t.segments.is_empty() {
+                if !f.rename.trim().is_empty() && t.segments.is_empty() && t.torrent.is_none() {
                     t.name = sanitize(f.rename.trim());
                 }
                 t.folder = f.folder.clone();
@@ -492,7 +572,8 @@ impl App {
                 t.speed_limit = f.speed_limit;
                 t.hash_kind = f.hash_kind;
                 t.hash_expected = f.hash.trim().to_lowercase();
-                if t.status != Status::Finished && !was_running {
+                t.open_when_done = f.open_when_done;
+                if !t.is_done() && !was_running {
                     t.status = status;
                 }
             }
@@ -505,7 +586,9 @@ impl App {
         let batch = links.len() > 1;
         let before = self.st.tasks.len();
         for link in links {
-            if let Some(dup) = self.st.tasks.iter().find(|t| t.url == link) {
+            let bt = crate::torrent::is_source(&link);
+            let hash = if bt { crate::torrent::magnet_hash(&link) } else { None };
+            if let Some(dup) = self.st.tasks.iter().find(|t| t.url == link || (hash.is_some() && t.torrent.as_ref().map(|x| &x.hash) == hash.as_ref())) {
                 let msg = format!("The link is already present in your downloads list: {}", dup.display_name());
                 self.note(msg);
                 continue;
@@ -513,7 +596,9 @@ impl App {
             let id = self.st.next_id;
             self.st.next_id += 1;
             let mut t = Task::new(id, link.clone(), f.folder.clone());
-            if !batch && !f.rename.trim().is_empty() {
+            if bt {
+                t.torrent = Some(TorrentInfo { hash: hash.unwrap_or_default(), ..Default::default() });
+            } else if !batch && !f.rename.trim().is_empty() {
                 t.name = sanitize(f.rename.trim());
             }
             t.status = status;
@@ -526,6 +611,7 @@ impl App {
             t.speed_limit = f.speed_limit;
             t.hash_kind = f.hash_kind;
             t.hash_expected = f.hash.trim().to_lowercase();
+            t.open_when_done = f.open_when_done;
             self.log_msg(id, format!("task added: {}", link));
             self.st.tasks.push(t);
             self.selected = Some(id);
@@ -574,7 +660,9 @@ impl App {
             j.stop.store(true, Ordering::Relaxed);
         }
         if let Some(t) = self.task_mut(id) {
-            if matches!(t.status, Status::Active | Status::Queued | Status::Scheduled) {
+            if t.status == Status::Seeding {
+                t.status = Status::Finished;
+            } else if matches!(t.status, Status::Active | Status::Queued | Status::Scheduled) {
                 t.status = Status::Paused;
             }
         }
@@ -582,7 +670,7 @@ impl App {
     }
 
     pub fn start_all(&mut self) {
-        let ids: Vec<u64> = self.st.tasks.iter().filter(|t| t.status != Status::Finished).map(|t| t.id).collect();
+        let ids: Vec<u64> = self.st.tasks.iter().filter(|t| !t.is_done()).map(|t| t.id).collect();
         for id in ids {
             self.start_task(id);
         }
@@ -617,7 +705,12 @@ impl App {
             j.stop.store(true, Ordering::Relaxed);
         }
         if let Some(t) = self.task(id).cloned() {
-            if with_files {
+            if let Some(info) = &t.torrent {
+                if with_files && !info.out_folder.is_empty() {
+                    let names: Vec<String> = info.files.iter().map(|f| f.path.clone()).collect();
+                    crate::torrent::remove_files(&expand_home(&info.out_folder), info.multi, &names);
+                }
+            } else if with_files {
                 let folder = expand_home(&t.folder);
                 let _ = std::fs::remove_file(folder.join(format!("{}.sfpart", t.display_name())));
                 if t.status == Status::Finished {
@@ -716,6 +809,7 @@ impl App {
         self.watch_clipboard();
         self.check_all_done(ctx);
         self.keep_awake();
+        self.extras_tick();
         if self.dirty && self.last_save.elapsed() > Duration::from_secs(2) {
             self.save_now();
         }
@@ -731,6 +825,19 @@ impl App {
         let now = Instant::now();
         for id in ids {
             let job = self.jobs[&id].clone();
+            if self.task(id).map(|t| t.torrent.is_some()).unwrap_or(false) {
+                self.sync_torrent(id, &job);
+                let outcome = job.outcome.lock().unwrap().take();
+                if let Some(out) = outcome {
+                    self.jobs.remove(&id);
+                    if let Some(m) = self.meters.get_mut(&id) {
+                        m.speed = 0.0;
+                        m.last_time = None;
+                    }
+                    self.finish_job(id, out, String::new());
+                }
+                continue;
+            }
             let downloaded = job.downloaded.load(Ordering::Relaxed);
             let total = job.total.load(Ordering::Relaxed);
             let meter = self.meters.entry(id).or_default();
@@ -777,11 +884,14 @@ impl App {
 
     fn finish_job(&mut self, id: u64, out: Outcome, name: String) {
         let retry_limit = self.st.settings.retry_limit;
-        let sound = self.st.settings.sound_each;
         let mut finished = false;
         let mut msg = None;
         if let Some(t) = self.st.tasks.iter_mut().find(|t| t.id == id) {
             match out {
+                Outcome::Done { .. } if t.status == Status::Seeding => {
+                    t.status = Status::Finished;
+                    msg = Some("sharing goal reached".to_string());
+                }
                 Outcome::Done { hash, path } => {
                     t.status = Status::Finished;
                     t.completed = Some(chrono::Local::now().timestamp());
@@ -792,7 +902,7 @@ impl App {
                     if let Some(n) = path.file_name().and_then(|n| n.to_str()) {
                         t.name = n.to_string();
                     }
-                    if let Some(dir) = path.parent() {
+                    if let Some(dir) = path.parent().filter(|_| t.torrent.is_none()) {
                         t.folder = dir.display().to_string();
                     }
                     if t.total == 0 {
@@ -807,7 +917,7 @@ impl App {
                     finished = true;
                 }
                 Outcome::Failed { msg: m, retry } => {
-                    if m.contains("resuming") {
+                    if m.contains("resuming") && t.torrent.is_none() {
                         t.segments.clear();
                         t.downloaded = 0;
                     }
@@ -820,11 +930,16 @@ impl App {
                         msg = Some(format!("will retry in {} s (attempt {})", wait, t.retries));
                     } else if t.status == Status::Active {
                         t.status = Status::Failed;
+                    } else if t.status == Status::Seeding {
+                        // The files are complete; only the sharing ended.
+                        t.status = Status::Finished;
                     }
                 }
                 Outcome::Stopped => {
                     if t.status == Status::Active {
                         t.status = Status::Paused;
+                    } else if t.status == Status::Seeding {
+                        t.status = Status::Finished;
                     }
                 }
             }
@@ -832,27 +947,30 @@ impl App {
         if let Some(m) = msg {
             self.log_msg(id, m);
         }
-        let (name_now, status_now, err_now, total_now) = self
+        let (name_now, status_now, err_now) = self
             .task(id)
-            .map(|t| (t.display_name(), t.status, t.error.clone(), t.total))
-            .unwrap_or((String::new(), Status::Paused, String::new(), 0));
-        if finished {
-            self.push_activity(ActivityKind::Finished, format!("{} finished · {}", name_now, fmt_bytes(total_now)), Some(id));
-        } else if status_now == Status::Failed {
+            .map(|t| (t.display_name(), t.status, t.error.clone()))
+            .unwrap_or((String::new(), Status::Paused, String::new()));
+        if status_now == Status::Failed && !finished {
             self.push_activity(ActivityKind::Failed, format!("{} failed — {}", name_now, err_now), Some(id));
         }
         if finished {
-            self.st.settings.files_finished_ever += 1;
-            if sound {
-                play_sound("Glass");
-            }
-            if self.st.settings.notify && self.screenshot.is_none() {
-                if let Some(t) = self.task(id) {
-                    notify("Download finished", &format!("{} ({})", t.display_name(), fmt_bytes(t.total)));
-                }
-            }
+            self.announce_finished(id);
         }
         self.mark_dirty();
+    }
+
+    fn announce_finished(&mut self, id: u64) {
+        let Some((name, total)) = self.task(id).map(|t| (t.display_name(), t.total)) else { return };
+        self.push_activity(ActivityKind::Finished, format!("{} finished · {}", name, fmt_bytes(total)), Some(id));
+        self.st.settings.files_finished_ever += 1;
+        if self.st.settings.sound_each {
+            play_sound("Glass");
+        }
+        if self.st.settings.notify && self.screenshot.is_none() {
+            notify("Download finished", &format!("{} ({})", name, fmt_bytes(total)));
+        }
+        self.after_finish(id);
     }
 
     fn apply_speed_mode(&mut self) {
@@ -868,8 +986,25 @@ impl App {
                 }
             }
         };
-        if self.global.rate() != rate {
-            self.global.set_rate(rate);
+        self.limit_bps = rate;
+        // Links and torrents share one limit: each kind gets its part of it.
+        let (mut links, mut bt) = (0u64, 0u64);
+        for (id, j) in &self.jobs {
+            if j.seeding.load(Ordering::Relaxed) {
+                continue;
+            }
+            if self.st.tasks.iter().any(|t| t.id == *id && t.torrent.is_some()) {
+                bt += 1;
+            } else {
+                links += 1;
+            }
+        }
+        let (for_links, for_bt) = split_limit(rate, links, bt);
+        if self.global.rate() != for_links {
+            self.global.set_rate(for_links);
+        }
+        if let Some(h) = &self.hub {
+            h.set_limits(for_bt, self.st.settings.bt_up_kbps * 1024);
         }
     }
 
@@ -929,7 +1064,7 @@ impl App {
         }
         let now = chrono::Local::now().timestamp();
         let max = self.st.settings.max_active.max(1) as usize;
-        let mut running = self.jobs.len();
+        let mut running = self.jobs.values().filter(|j| !j.seeding.load(Ordering::Relaxed)).count();
         let candidates: Vec<u64> = self
             .st
             .tasks
@@ -947,6 +1082,128 @@ impl App {
             self.launch(id);
             running += 1;
         }
+        // Finished torrents that should still be shared (after a restart), a few at a time.
+        let seeding = self.jobs.values().filter(|j| j.seeding.load(Ordering::Relaxed)).count();
+        let room = (self.st.settings.bt_max_seeds as usize).saturating_sub(seeding);
+        let seeds: Vec<u64> = self.st.tasks.iter().filter(|t| t.status == Status::Seeding && !self.jobs.contains_key(&t.id)).map(|t| t.id).collect();
+        for id in seeds.into_iter().take(room) {
+            self.launch(id);
+        }
+    }
+
+    fn launch_torrent(&mut self, id: u64, folder: String) {
+        let s = &self.st.settings;
+        let Some(t) = self.st.tasks.iter().find(|t| t.id == id) else { return };
+        let info = t.torrent.clone().unwrap_or_default();
+        let seed_only = t.status == Status::Seeding;
+        let spec = crate::torrent::Spec {
+            id,
+            source: t.url.clone(),
+            saved: (!info.hash.is_empty()).then(|| crate::torrent::saved_path(&info.hash)),
+            folder: expand_home(&folder),
+            out_folder: (!info.out_folder.is_empty()).then(|| expand_home(&info.out_folder)),
+            wanted: (!info.files.is_empty()).then(|| info.files.iter().enumerate().filter(|(_, f)| f.wanted).map(|(i, _)| i).collect()),
+            uploaded_before: info.uploaded,
+            seed: s.bt_seed,
+            seed_ratio: s.bt_ratio,
+            seed_only,
+            down_limit: t.speed_limit * 1024,
+            peers: Vec::new(),
+        };
+        if self.hub.is_none() {
+            let o = crate::torrent::HubOptions { port: s.bt_port, dht: s.bt_dht, local_discovery: s.bt_lsd, upnp: s.bt_upnp, loopback: false, peer_limit: s.bt_peers.max(1) };
+            match crate::torrent::Hub::new(o) {
+                Ok(h) => self.hub = Some(h),
+                Err(e) => {
+                    if let Some(t) = self.task_mut(id) {
+                        t.status = Status::Failed;
+                        t.error = format!("torrents couldn't start: {}", e);
+                    }
+                    return;
+                }
+            }
+        }
+        let Some(hub) = self.hub.clone() else { return };
+        let job = crate::torrent::spawn(spec, hub, self.log_tx.clone());
+        self.jobs.insert(id, job);
+        self.meters.insert(id, Meter { base_up: info.uploaded, ..Default::default() });
+        if let Some(t) = self.task_mut(id) {
+            t.folder = folder;
+            t.retry_at = None;
+            if !seed_only {
+                t.status = Status::Active;
+            }
+        }
+        if !seed_only {
+            self.had_work = true;
+        }
+        self.mark_dirty();
+    }
+
+    /// Copy what a torrent's driver reports into the list, and notice when it completes.
+    fn sync_torrent(&mut self, id: u64, job: &Arc<Job>) {
+        let live = job.torrent.lock().unwrap().clone();
+        let meter = self.meters.entry(id).or_default();
+        meter.speed = if job.seeding.load(Ordering::Relaxed) { 0.0 } else { live.down_bps as f64 };
+        let got = live.fetched.saturating_sub(meter.last_bytes);
+        meter.last_bytes = live.fetched;
+        let base_up = meter.base_up;
+        let now = Instant::now();
+        let dt = meter.last_time.map(|t| now.duration_since(t).as_secs_f64()).unwrap_or(0.0);
+        meter.last_time = Some(now);
+        self.st.settings.total_downloaded_ever += got;
+        let total = job.total.load(Ordering::Relaxed);
+        let downloaded = job.downloaded.load(Ordering::Relaxed);
+        let seeding = job.seeding.load(Ordering::Relaxed);
+        let mut completed = false;
+        let mut retag: Option<String> = None;
+        if let Some(t) = self.st.tasks.iter_mut().find(|t| t.id == id) {
+            if total > 0 {
+                t.total = total;
+                t.downloaded = if t.is_done() { total } else { downloaded };
+            }
+            if t.status == Status::Active {
+                t.elapsed_secs += dt;
+            }
+            if let Some(info) = t.torrent.as_mut() {
+                info.uploaded = base_up + live.uploaded;
+                if let Some(m) = live.meta.as_ref() {
+                    if info.files.is_empty() {
+                        info.hash = m.hash.clone();
+                        info.multi = m.multi;
+                        info.files = m.files.iter().map(|f| TorrentFile { path: f.path.clone(), len: f.len, wanted: true }).collect();
+                        t.name = m.name.clone();
+                        retag = m.files.iter().max_by_key(|f| f.len).map(|f| f.path.clone());
+                    }
+                    if info.out_folder.is_empty() {
+                        info.out_folder = live.out_folder.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+                    }
+                }
+            }
+            if seeding && t.status == Status::Active {
+                t.status = Status::Seeding;
+                t.completed = Some(chrono::Local::now().timestamp());
+                t.downloaded = t.total;
+                t.error.clear();
+                t.retries = 0;
+                if t.elapsed_secs > 0.0 {
+                    t.avg_speed = t.total as f64 / t.elapsed_secs;
+                }
+                completed = true;
+            }
+        }
+        if let Some(biggest) = retag {
+            let tags = self.auto_tags(&biggest);
+            if let Some(t) = self.task_mut(id) {
+                if t.tags.is_empty() || t.tags == ["other"] {
+                    t.tags = tags;
+                }
+            }
+            self.mark_dirty();
+        }
+        if completed {
+            self.announce_finished(id);
+        }
     }
 
     fn launch(&mut self, id: u64) {
@@ -960,6 +1217,10 @@ impl App {
                     break;
                 }
             }
+        }
+        if t.torrent.is_some() {
+            self.launch_torrent(id, folder);
+            return;
         }
         let proxy = if s.http_proxy_enabled && !s.http_proxy.trim().is_empty() {
             let p = s.http_proxy.trim();
@@ -1042,10 +1303,13 @@ impl App {
     }
 
     fn check_all_done(&mut self, ctx: &egui::Context) {
-        let busy = !self.jobs.is_empty() || self.st.tasks.iter().any(|t| t.status == Status::Queued);
+        let quit = self.st.settings.all_done == AllDoneAction::Quit;
+        // Sharing doesn't count as work, except that the app won't quit in the middle of it.
+        let working = self.jobs.values().any(|j| quit || !j.seeding.load(Ordering::Relaxed));
+        let busy = working || self.st.tasks.iter().any(|t| t.status == Status::Queued);
         if self.had_work && !busy {
             self.had_work = false;
-            if self.st.tasks.iter().any(|t| t.status == Status::Finished) {
+            if self.st.tasks.iter().any(|t| t.is_done()) {
                 self.log_msg(0, "all downloads completed");
                 match self.st.settings.all_done {
                     AllDoneAction::Nothing => {}
@@ -1062,7 +1326,7 @@ impl App {
     /// While anything downloads, ask the Mac not to idle-sleep. The request belongs to this app
     /// only and ends when the downloads stop or the app quits.
     fn keep_awake(&mut self) {
-        let want = self.st.settings.keep_awake && !self.jobs.is_empty() && self.screenshot.is_none();
+        let want = self.st.settings.keep_awake && self.jobs.values().any(|j| !j.seeding.load(Ordering::Relaxed)) && self.screenshot.is_none();
         if want && self.awake.is_none() {
             #[cfg(target_os = "macos")]
             {
@@ -1089,7 +1353,7 @@ impl App {
         }
         // Give workers a moment to record where each part stopped.
         let deadline = Instant::now() + Duration::from_millis(800);
-        while Instant::now() < deadline && self.jobs.values().any(|j| j.active_threads.load(Ordering::Relaxed) > 0) {
+        while Instant::now() < deadline && self.jobs.values().any(|j| j.outcome.lock().unwrap().is_none()) {
             std::thread::sleep(Duration::from_millis(50));
         }
         let ids: Vec<u64> = self.jobs.keys().copied().collect();
@@ -1098,8 +1362,10 @@ impl App {
             let segs = job.segments.lock().unwrap().clone();
             let downloaded = job.downloaded.load(Ordering::Relaxed);
             if let Some(t) = self.task_mut(id) {
-                t.segments = segs;
-                t.downloaded = downloaded;
+                if !t.is_done() {
+                    t.segments = segs;
+                    t.downloaded = downloaded;
+                }
                 if t.status == Status::Active {
                     t.status = Status::Queued;
                 }
@@ -1122,6 +1388,17 @@ pub fn extract_links(text: &str) -> Vec<String> {
     for word in text.split(|c: char| c.is_whitespace() || c == '"' || c == '\'' || c == '<' || c == '>') {
         // Links pasted with nothing between them ("…a.ziphttps://…") are split apart too.
         let lower = word.to_ascii_lowercase();
+        // A magnet link runs to the end of its word: the web addresses inside it are its trackers.
+        let magnet_at = lower.find("magnet:?").unwrap_or(word.len());
+        for m in word[magnet_at..].match_indices("magnet:?").map(|x| x.0) {
+            let rest = &word[magnet_at + m..];
+            let end = rest[8..].find("magnet:?").map(|e| e + 8).unwrap_or(rest.len());
+            let w = rest[..end].trim_end_matches([',', ';', ')', ']', '.']);
+            if w.len() > 20 && !out.iter().any(|x| x == w) {
+                out.push(w.to_string());
+            }
+        }
+        let (word, lower) = (&word[..magnet_at], &lower[..magnet_at]);
         let mut starts: Vec<usize> = Vec::new();
         for pat in ["http://", "https://"] {
             let mut from = 0;
@@ -1134,13 +1411,26 @@ pub fn extract_links(text: &str) -> Vec<String> {
         starts.dedup();
         for (k, &a) in starts.iter().enumerate() {
             let b = starts.get(k + 1).copied().unwrap_or(word.len());
-            let w = word[a..b].trim_end_matches([',', ';', ')', ']', '.']);
+            let mut w = word[a..b].trim_end_matches([',', ';', ')', '.']);
+            // A closing bracket belongs to the link when it was opened in it ("…[1-9]").
+            while w.ends_with(']') && w.matches('[').count() < w.matches(']').count() {
+                w = w[..w.len() - 1].trim_end_matches([',', ';', ')', '.']);
+            }
             if w.len() > 10 && !out.iter().any(|x| x == w) {
                 out.push(w.to_string());
             }
         }
     }
     out
+}
+
+/// One download limit shared between link and torrent downloads (0 = unlimited).
+pub fn split_limit(rate: u64, links: u64, torrents: u64) -> (u64, u64) {
+    if rate == 0 || links == 0 || torrents == 0 {
+        return (rate, rate);
+    }
+    let a = (rate * links / (links + torrents)).max(1);
+    (a, (rate - a.min(rate)).max(1))
 }
 
 pub fn clipboard_text() -> Option<String> {
@@ -1153,6 +1443,8 @@ mod link_tests {
     #[test]
     fn finds_many_links() {
         let t = "https://a.com/x.zip\nhttp://b.org/y.mp4, see https://c.net/z.pdf.\nhttps://d.io/1.dmghttps://e.io/2.dmg junk";
+        let m = "magnet:?xt=urn:btih:cab507494d02ebb1178b38f2e9d7be299c86b862&tr=http://t.org/announce";
+        assert_eq!(extract_links(&format!("see https://a.com/x.zip {m}, ok")), vec!["https://a.com/x.zip", m]);
         assert_eq!(
             extract_links(t),
             vec!["https://a.com/x.zip", "http://b.org/y.mp4", "https://c.net/z.pdf", "https://d.io/1.dmg", "https://e.io/2.dmg"]
@@ -1225,4 +1517,79 @@ fn demo_task(id: u64) -> Task {
     t.tags = vec!["application".into()];
     t.completed = Some(t.created);
     t
+}
+
+#[cfg(test)]
+mod torrent_flow {
+    use super::*;
+    use crate::torrent::{self, tests as bt};
+
+    /// The whole path through the app: paste a magnet, queue, download, seed, stop, delete.
+    #[test]
+    fn magnet_from_paste_to_seeding_to_delete() {
+        let root = bt::temp("app");
+        let src = root.join("seed").join("Album");
+        std::fs::create_dir_all(&src).unwrap();
+        let (a, b) = (bt::data(600_000, 3), bt::data(50_000, 8));
+        std::fs::write(src.join("song.mp3"), &a).unwrap();
+        std::fs::write(src.join("notes.txt"), &b).unwrap();
+        let seeder = bt::local_hub();
+        let bytes = bt::make_torrent(&seeder, &src);
+        let meta = torrent::parse(&bytes).unwrap();
+        let kept = root.join("s.torrent");
+        std::fs::write(&kept, &bytes).unwrap();
+        let mut s = bt::spec(1, &meta.magnet(), kept, &root);
+        s.out_folder = Some(src);
+        s.seed = true;
+        s.seed_only = true;
+        let sjob = torrent::spawn(s, seeder.clone(), channel().0);
+        bt::wait("seeder", || sjob.seeding.load(Ordering::Relaxed).then_some(()));
+
+        let mut app = App::new(Some(PathBuf::from("/nonexistent/never-written.png")));
+        app.st.tasks.clear();
+        app.st.settings.sound_each = false;
+        app.hub = Some(bt::local_hub());
+        let link = format!("{}&x.pe={}", meta.magnet(), seeder.addr().unwrap());
+        let mut f = app.blank_form(format!("get this: {}", link));
+        f.folder = root.join("dl").display().to_string();
+        assert!(app.apply_form(f));
+        let id = app.st.tasks[0].id;
+        assert_eq!(app.task(id).unwrap().status, Status::Queued);
+        app.launch(id);
+        bt::wait("the app reaches seeding", || {
+            app.sync_jobs();
+            let t = app.task(id).unwrap();
+            assert!(t.status != Status::Failed, "{}", t.error);
+            (t.status == Status::Seeding).then_some(())
+        });
+        let t = app.task(id).unwrap().clone();
+        assert_eq!(t.final_path(), root.join("dl").join("Album"));
+        assert!(std::fs::read(t.final_path().join("song.mp3")).unwrap() == a);
+        assert!(t.total == 650_000 && t.progress() == 1.0 && t.name == "Album" && t.tags == ["music"]);
+        assert!(app.st.activity.iter().any(|x| x.kind == ActivityKind::Finished));
+        assert!(app.st.settings.total_downloaded_ever >= 650_000);
+
+        // Stop sharing, as after quitting; then share again without downloading again.
+        app.stop_task(id);
+        bt::wait("stops", || {
+            app.sync_jobs();
+            app.jobs.is_empty().then_some(())
+        });
+        assert_eq!(app.task(id).unwrap().status, Status::Finished);
+        let before = app.st.settings.total_downloaded_ever;
+        app.task_mut(id).unwrap().status = Status::Seeding;
+        app.launch(id);
+        bt::wait("shares again", || {
+            app.sync_jobs();
+            app.jobs.get(&id).map(|j| j.seeding.load(Ordering::Relaxed)).unwrap_or(false).then_some(())
+        });
+        assert_eq!(app.task(id).unwrap().status, Status::Seeding);
+        assert_eq!(app.st.settings.total_downloaded_ever, before);
+        assert_eq!(app.st.settings.files_finished_ever, 1);
+
+        app.delete_task(id, true);
+        assert!(app.st.tasks.is_empty() && !root.join("dl").join("Album").exists());
+        sjob.stop.store(true, Ordering::Relaxed);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

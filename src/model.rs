@@ -41,6 +41,8 @@ pub enum Status {
     Scheduled,
     Finished,
     Failed,
+    /// A complete torrent that is still being shared.
+    Seeding,
 }
 
 impl Status {
@@ -52,6 +54,7 @@ impl Status {
             Status::Scheduled => "Scheduled",
             Status::Finished => "Finished",
             Status::Failed => "Failed",
+            Status::Seeding => "Seeding",
         }
     }
 }
@@ -127,6 +130,28 @@ pub struct Task {
     pub avg_speed: f64,
     #[serde(default)]
     pub favorite: bool,
+    /// Set for torrents.
+    #[serde(default)]
+    pub torrent: Option<TorrentInfo>,
+    #[serde(default)]
+    pub open_when_done: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TorrentFile {
+    pub path: String,
+    pub len: u64,
+    pub wanted: bool,
+}
+
+/// What the list remembers about a torrent. Its .torrent contents are kept beside the list.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TorrentInfo {
+    pub hash: String,
+    pub out_folder: String,
+    pub multi: bool,
+    pub files: Vec<TorrentFile>,
+    pub uploaded: u64,
 }
 
 impl Task {
@@ -160,6 +185,8 @@ impl Task {
             hash_result: String::new(),
             avg_speed: 0.0,
             favorite: false,
+            torrent: None,
+            open_when_done: false,
         }
     }
 
@@ -172,6 +199,9 @@ impl Task {
     }
 
     pub fn extension(&self) -> String {
+        if self.torrent.as_ref().map(|t| t.multi || t.files.is_empty()).unwrap_or(false) {
+            return "bt".into();
+        }
         let n = self.display_name();
         match n.rsplit_once('.') {
             Some((_, e)) if e.len() <= 5 && !e.is_empty() => e.to_lowercase(),
@@ -179,12 +209,24 @@ impl Task {
         }
     }
 
+    /// Everything asked for is on disk (a seeding torrent counts).
+    pub fn is_done(&self) -> bool {
+        matches!(self.status, Status::Finished | Status::Seeding)
+    }
+
     pub fn final_path(&self) -> PathBuf {
+        if let Some(t) = self.torrent.as_ref().filter(|t| !t.out_folder.is_empty()) {
+            let out = expand_home(&t.out_folder);
+            return match t.files.first() {
+                Some(f) if !t.multi => out.join(&f.path),
+                _ => out,
+            };
+        }
         expand_home(&self.folder).join(self.display_name())
     }
 
     pub fn progress(&self) -> f32 {
-        if self.status == Status::Finished {
+        if self.is_done() {
             1.0
         } else if self.total > 0 {
             (self.downloaded as f64 / self.total as f64).min(1.0) as f32
@@ -208,6 +250,10 @@ pub fn expand_home(p: &str) -> PathBuf {
 }
 
 pub fn name_from_url(url: &str) -> String {
+    if url.to_ascii_lowercase().starts_with("magnet:?") {
+        let name = url.split(['?', '&']).find_map(|p| p.strip_prefix("dn=")).map(percent_decode).unwrap_or_default();
+        return if name.trim().is_empty() { "Torrent".into() } else { sanitize(&name) };
+    }
     let no_query = url.split(['?', '#']).next().unwrap_or(url);
     let after_scheme = no_query.split_once("://").map(|x| x.1).unwrap_or(no_query);
     let last = after_scheme
@@ -371,12 +417,56 @@ pub struct Settings {
     pub onboarded: bool,
     #[serde(default)]
     pub saved_views: Vec<SavedView>,
+    /// Torrents. Port, peers per torrent and torrents shared at once are the original's defaults.
+    #[serde(default = "yes")]
+    pub bt_seed: bool,
+    #[serde(default = "default_ratio")]
+    pub bt_ratio: f32,
+    #[serde(default = "default_seeds")]
+    pub bt_max_seeds: u32,
+    #[serde(default = "default_port")]
+    pub bt_port: u16,
+    #[serde(default = "default_peers")]
+    pub bt_peers: usize,
+    #[serde(default = "yes")]
+    pub bt_dht: bool,
+    #[serde(default = "yes")]
+    pub bt_lsd: bool,
+    #[serde(default)]
+    pub bt_upnp: bool,
+    /// KB/s for all torrents together, 0 = unlimited.
+    #[serde(default)]
+    pub bt_up_kbps: u64,
+    #[serde(default)]
+    pub auto_extract: bool,
+    /// Watched folder for .torrent files, and which files in it were already handled.
+    #[serde(default)]
+    pub bt_watch: bool,
+    #[serde(default)]
+    pub bt_watch_folder: String,
+    #[serde(default)]
+    pub bt_watch_for: String,
+    #[serde(default)]
+    pub bt_watch_seen: Vec<String>,
 }
 
 impl Settings {
     pub fn appearance(&self) -> Appearance {
         self.appearance.unwrap_or(if self.dark_mode { Appearance::Dark } else { Appearance::System })
     }
+}
+
+fn default_ratio() -> f32 {
+    1.0
+}
+fn default_port() -> u16 {
+    14_082
+}
+fn default_seeds() -> u32 {
+    5
+}
+fn default_peers() -> usize {
+    50
 }
 
 fn yes() -> bool {
@@ -434,6 +524,20 @@ impl Default for Settings {
             reduce_motion: false,
             onboarded: false,
             saved_views: Vec::new(),
+            bt_seed: true,
+            bt_ratio: default_ratio(),
+            bt_max_seeds: default_seeds(),
+            bt_port: default_port(),
+            bt_peers: default_peers(),
+            bt_dht: true,
+            bt_lsd: true,
+            bt_upnp: false,
+            bt_up_kbps: 0,
+            auto_extract: false,
+            bt_watch: false,
+            bt_watch_folder: String::new(),
+            bt_watch_for: String::new(),
+            bt_watch_seen: Vec::new(),
         }
     }
 }
@@ -451,13 +555,17 @@ pub struct SavedState {
 }
 
 pub fn data_dir() -> PathBuf {
+    if cfg!(test) {
+        // Tests never touch the person's own list.
+        return std::env::temp_dir().join(format!("catfetcher-test-data-{}", std::process::id()));
+    }
     let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
     base.join("CatFetcher")
 }
 
 pub fn load_state() -> SavedState {
     let mut p = data_dir().join("state.json");
-    if !p.exists() {
+    if !p.exists() && !cfg!(test) {
         // The app used to be called SwiftFetch: keep the list and settings saved under that name.
         let old = dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("SwiftFetch").join("state.json");
         if old.exists() {

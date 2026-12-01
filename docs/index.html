@@ -44,7 +44,7 @@ section{padding:76px 0 0}
 .row{display:grid;grid-template-columns:1fr 1.5fr;gap:44px;align-items:center}
 .row img{border-radius:12px;border:1px solid #d9d5ee;box-shadow:0 18px 40px #2a1f6026}
 .row p{color:var(--soft)}
-.three{display:grid;grid-template-columns:repeat(3,1fr);gap:30px;margin-top:20px}
+.three{display:grid;grid-template-columns:repeat(2,1fr);gap:30px;margin-top:20px}
 .three div{border-top:4px solid var(--dusk);padding-top:16px}
 dl{display:grid;grid-template-columns:auto 1fr;gap:12px 20px;margin:0}
 dd{margin:0;align-self:center}
@@ -98,6 +98,7 @@ code{display:block;background:var(--cat);color:var(--eye);padding:14px 16px;bord
 <h2>From link to library</h2>
 <div class="three">
 <div><h3>Grab Links</h3><p>Give it a web page. It collects the file links and sorts them into videos, music, pictures, documents and more.</p></div>
+<div><h3>Torrents</h3><p>Add magnet links and .torrent files, and choose which files to fetch. Sharing stops at the ratio you set.</p></div>
 <div><h3>Paste, drop or import</h3><p>Add many links at once, watch the clipboard, or import from .txt, .html, .csv and .md files.</p></div>
 <div><h3>Stay organised</h3><p>Files get tagged by type. Add your own tags, favourites and saved views.</p></div>
 </div>
@@ -115,7 +116,7 @@ code{display:block;background:var(--cat);color:var(--eye);padding:14px 16px;bord
 <h2>Before you install</h2>
 <ul>
 <li>Apple hasn't notarized the app yet, so macOS blocks it the first time. The <a href="https://github.com/fjflima75/catfetcher#install">install guide</a> explains how to open it.</li>
-<li>There's no BitTorrent support.</li>
+<li>Torrents are shared with others by default, up to a ratio of 1.0. Other people in a torrent can see your IP address, and the HTTP proxy setting does <strong>not</strong> apply to torrents.</li>
 <li>Your list and settings stay on your computer. Passwords for protected downloads are saved <strong>without encryption</strong>.</li>
 </ul>
 <h3>Linux, or build it yourself</h3>

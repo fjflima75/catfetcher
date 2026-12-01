@@ -284,7 +284,7 @@ impl App {
         let (count, col) = if self.bulk_input.trim().is_empty() {
             ("Tip: ⌘V anywhere also works".to_string(), p.sub)
         } else if n == 0 {
-            ("No links yet — links start with http:// or https://".to_string(), p.warning)
+            ("No links yet — links start with http://, https:// or magnet:".to_string(), p.warning)
         } else {
             (format!("✓ {} link{} found", n, if n == 1 { "" } else { "s" }), p.success)
         };
@@ -363,7 +363,7 @@ impl App {
         let cy = rect.top() + 18.0;
         // The speed cat: sits still while nothing downloads, runs faster the faster it goes.
         let speed = self.preview_speed.unwrap_or_else(|| self.total_speed());
-        let pace = cat_pace(speed, self.global.rate());
+        let pace = cat_pace(speed, self.limit_bps);
         if pace > 0.0 {
             let dt = ui.input(|i| i.stable_dt).min(0.1);
             if self.st.settings.reduce_motion {
@@ -424,12 +424,16 @@ impl App {
             }
         });
 
-        let active = self.jobs.len();
+        let active = self.jobs.values().filter(|j| !j.seeding.load(std::sync::atomic::Ordering::Relaxed)).count();
+        let up: u64 = self.jobs.values().map(|j| j.torrent.lock().unwrap().up_bps).sum();
         let queued = self.st.tasks.iter().filter(|t| t.status == Status::Queued).count();
         let mut parts: Vec<String> = Vec::new();
         if active > 0 {
             parts.push(format!("↓ {}", fmt_speed(self.total_speed())));
             parts.push(format!("{} active", active));
+        }
+        if up > 0 {
+            parts.push(format!("↑ {}", fmt_speed(up as f64)));
         }
         if queued > 0 {
             parts.push(format!("{} waiting", queued));

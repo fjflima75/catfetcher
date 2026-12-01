@@ -74,6 +74,30 @@ pub struct Job {
     pub outcome: Mutex<Option<Outcome>>,
     pub limiter: Limiter,
     pub phase: Mutex<String>,
+    /// Torrents only: what the swarm reports, whether it's now sharing, and a new file choice.
+    pub torrent: Mutex<crate::torrent::Live>,
+    pub seeding: AtomicBool,
+    pub want: Mutex<Option<Vec<usize>>>,
+}
+
+impl Job {
+    pub fn new(downloaded: u64, total: u64, ranges: bool, segments: Vec<Segment>, name: String, phase: &str) -> Arc<Job> {
+        Arc::new(Job {
+            stop: AtomicBool::new(false),
+            downloaded: AtomicU64::new(downloaded),
+            total: AtomicU64::new(total),
+            ranges: AtomicBool::new(ranges),
+            active_threads: AtomicUsize::new(0),
+            segments: Mutex::new(segments),
+            name: Mutex::new(name),
+            outcome: Mutex::new(None),
+            limiter: Limiter::new(),
+            phase: Mutex::new(phase.to_string()),
+            torrent: Mutex::new(Default::default()),
+            seeding: AtomicBool::new(false),
+            want: Mutex::new(None),
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -98,18 +122,8 @@ pub struct JobSpec {
 }
 
 pub fn spawn(spec: JobSpec, global: Arc<Limiter>, log: LogSender) -> Arc<Job> {
-    let job = Arc::new(Job {
-        stop: AtomicBool::new(false),
-        downloaded: AtomicU64::new(spec.segments.iter().map(|s| s.done).sum()),
-        total: AtomicU64::new(spec.total),
-        ranges: AtomicBool::new(spec.ranges),
-        active_threads: AtomicUsize::new(0),
-        segments: Mutex::new(spec.segments.clone()),
-        name: Mutex::new(spec.name.clone()),
-        outcome: Mutex::new(None),
-        limiter: Limiter::new(),
-        phase: Mutex::new("Connecting".into()),
-    });
+    let done = spec.segments.iter().map(|s| s.done).sum();
+    let job = Job::new(done, spec.total, spec.ranges, spec.segments.clone(), spec.name.clone(), "Connecting");
     job.limiter.set_rate(spec.speed_limit_bps);
     let j = job.clone();
     std::thread::spawn(move || {
@@ -244,7 +258,9 @@ fn plan_segments(total: u64, ranges: bool, threads: u32, min_bytes: u64) -> Vec<
 fn run(mut spec: JobSpec, job: &Arc<Job>, global: &Arc<Limiter>, log: &LogSender) -> Result<Outcome, (String, bool)> {
     let id = spec.id;
     let agent = agent_for(&spec);
-    let resuming = !spec.segments.is_empty() && spec.total > 0 && spec.ranges && !spec.name.is_empty();
+    // Resuming needs the partial file to really be there; otherwise start from nothing.
+    let part_ok = std::fs::metadata(part_path(&spec.folder, &spec.name)).map(|m| m.len() == spec.total).unwrap_or(false);
+    let resuming = !spec.segments.is_empty() && spec.total > 0 && spec.ranges && !spec.name.is_empty() && part_ok;
     let mut first: Option<Resp> = None;
 
     if !resuming {
@@ -286,6 +302,8 @@ fn run(mut spec: JobSpec, job: &Arc<Job>, global: &Arc<Limiter>, log: &LogSender
     }
 
     std::fs::create_dir_all(&spec.folder).map_err(|e| (format!("cannot create folder: {}", e), false))?;
+    let left = spec.total.saturating_sub(job.downloaded.load(Ordering::Relaxed));
+    crate::extras::check_space(&spec.folder, left).map_err(|e| (e, false))?;
     let part = part_path(&spec.folder, &spec.name);
     {
         let f = OpenOptions::new()
@@ -434,6 +452,13 @@ fn worker(
         }
         if pos > 0 && code != 206 {
             *failed.lock().unwrap() = Some(("server does not support resuming downloads — starting again from the beginning".into(), true));
+            break;
+        }
+        // A replaced link, or a file changed on the server, must not be mixed with what's here.
+        let total = job.total.load(Ordering::Relaxed);
+        let theirs = if code == 206 { header(&resp, "content-range").and_then(|v| content_range_total(&v)) } else { None };
+        if total > 0 && theirs.map(|t| t != total).unwrap_or(false) {
+            *failed.lock().unwrap() = Some(("the file on the server has a different size — use Download Again to start over".into(), false));
             break;
         }
         if file.seek(SeekFrom::Start(pos)).is_err() {
@@ -637,6 +662,75 @@ mod live_tests {
             }
         });
         format!("http://{}/files/test%20file.bin", addr)
+    }
+
+    fn spec(url: String, folder: &Path, data: &[u8], segments: Vec<Segment>) -> JobSpec {
+        JobSpec {
+            id: 1,
+            url,
+            folder: folder.to_path_buf(),
+            name: "f.bin".into(),
+            threads: 2,
+            min_thread_bytes: 64 * 1024,
+            segments,
+            total: data.len() as u64,
+            ranges: true,
+            referer: String::new(),
+            username: String::new(),
+            password: String::new(),
+            user_agent: "test".into(),
+            proxy: None,
+            hash_kind: HashKind::None,
+            hash_expected: String::new(),
+            speed_limit_bps: 0,
+        }
+    }
+
+    fn run_to_end(s: JobSpec) -> Outcome {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let job = spawn(s, Arc::new(Limiter::new()), tx);
+        let start = Instant::now();
+        loop {
+            if let Some(o) = job.outcome.lock().unwrap().take() {
+                return o;
+            }
+            assert!(start.elapsed() < Duration::from_secs(60), "timeout");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Continuing from a new link: kept bytes are used, a file of another size is refused,
+    /// and a missing partial file means starting over rather than a file full of holes.
+    #[test]
+    fn resume_is_never_mixed_or_holed() {
+        let dir = std::env::temp_dir().join(format!("catfetcher-resume-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let data: Arc<Vec<u8>> = Arc::new((0..400_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect());
+        let half = || vec![Segment { start: 0, end: 400_000, done: 200_000 }];
+        let part = part_path(&dir, "f.bin");
+        let write_half = || {
+            let mut d = data.to_vec();
+            d[200_000..].fill(0);
+            std::fs::write(&part, &d).unwrap();
+        };
+        write_half();
+        match run_to_end(spec(serve(data.clone()), &dir, &data, half())) {
+            Outcome::Done { path, .. } => assert!(std::fs::read(path).unwrap() == *data),
+            _ => panic!("should continue"),
+        }
+        // Same request, but the server's file has another size.
+        write_half();
+        let other = Arc::new(vec![7u8; 500_000]);
+        match run_to_end(spec(serve(other), &dir, &data, half())) {
+            Outcome::Failed { msg, retry } => assert!(msg.contains("different size") && !retry, "{}", msg),
+            _ => panic!("must be refused"),
+        }
+        // The partial file is gone.
+        std::fs::rename(&part, dir.join("set-aside")).unwrap();
+        match run_to_end(spec(serve(data.clone()), &dir, &data, half())) {
+            Outcome::Done { path, .. } => assert!(std::fs::read(path).unwrap() == *data),
+            _ => panic!("should finish"),
+        }
     }
 
     #[test]

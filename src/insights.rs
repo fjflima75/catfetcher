@@ -23,7 +23,7 @@ impl App {
         let (hrect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
         ui.painter().text(pos2(hrect.left() + 2.0, hrect.center().y), Align2::LEFT_CENTER, "Insights", FontId::proportional(15.5), p.text);
         let tasks = self.st.tasks.clone();
-        let finished: Vec<&Task> = tasks.iter().filter(|t| t.status == Status::Finished).collect();
+        let finished: Vec<&Task> = tasks.iter().filter(|t| t.is_done()).collect();
         let failed = tasks.iter().filter(|t| t.status == Status::Failed).count();
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {

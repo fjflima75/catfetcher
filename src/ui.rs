@@ -12,9 +12,7 @@ impl App {
         match self.st.settings.appearance() {
             Appearance::Light => false,
             Appearance::Dark => true,
-            // Check pictures are compared with a light reference, so they don't follow the
-            // computer's theme; normal use does.
-            Appearance::System => self.screenshot.is_none() && ctx.system_theme() == Some(egui::Theme::Dark),
+            Appearance::System => ctx.system_theme() == Some(egui::Theme::Dark),
         }
     }
 
@@ -93,6 +91,7 @@ impl App {
             go_insights: bool,
             grab: bool,
             undo: bool,
+            open: bool,
         }
         let k = ctx.input(|i| {
             let cmd = i.modifiers.command;
@@ -113,12 +112,13 @@ impl App {
                 go_insights: cmd && i.key_pressed(Key::Num2),
                 grab: cmd && i.modifiers.shift && i.key_pressed(Key::G),
                 undo: cmd && i.key_pressed(Key::Z),
+                open: cmd && i.key_pressed(Key::O),
             }
         });
         if k.palette {
             self.palette = if self.palette.is_some() { None } else { Some(crate::palette::PaletteState::default()) };
         }
-        let modal_open = self.form.is_some() || self.confirm_delete.is_some() || self.palette.is_some() || self.grab.is_some();
+        let modal_open = self.form.is_some() || self.confirm_delete.is_some() || self.palette.is_some() || self.grab.is_some() || self.add_torrent.is_some() || self.extras.create.is_some();
         let free = !modal_open && !ctx.egui_wants_keyboard_input();
         if !modal_open {
             if k.find {
@@ -134,6 +134,9 @@ impl App {
             }
             if k.go_insights {
                 self.view = View::Insights;
+            }
+            if k.open {
+                self.pick_torrent_file();
             }
             if k.grab {
                 self.open_grab("");
@@ -170,7 +173,7 @@ impl App {
             }
             if k.space && !chosen.is_empty() {
                 // Space starts the chosen downloads, or stops them when any is running.
-                let running = chosen.iter().any(|id| matches!(self.task(*id).map(|t| t.status), Some(Status::Active | Status::Queued)));
+                let running = chosen.iter().any(|id| matches!(self.task(*id).map(|t| t.status), Some(Status::Active | Status::Queued | Status::Seeding)));
                 for id in &chosen {
                     if running {
                         self.stop_task(*id);
@@ -214,6 +217,10 @@ impl App {
             let mut too_big = 0;
             for path in dropped {
                 let small = std::fs::metadata(&path).map(|m| m.len() < 8_000_000).unwrap_or(false);
+                if path.extension().map(|e| e.eq_ignore_ascii_case("torrent")).unwrap_or(false) {
+                    self.open_torrent_file(&path);
+                    continue;
+                }
                 if !small {
                     too_big += 1;
                     continue;
@@ -278,7 +285,7 @@ impl App {
         let field = Rect::from_min_max(pos2(plus.right(), plus.top()), pos2(cx + half, plus.bottom()));
         let pr = ui.interact(plus, Id::NULL.with("plus"), Sense::click()).on_hover_text("New download (⌘N)");
         a11y(&pr, "New download");
-        ui.painter().rect_filled(plus, left_round(), if pr.hovered() { p.accent.gamma_multiply(0.9) } else { p.accent });
+        ui.painter().rect_filled(plus, left_round(), if pr.hovered() { p.button.gamma_multiply(0.9) } else { p.button });
         paint_glyph(ui, plus, Glyph::Plus, Color32::WHITE);
         if pr.clicked() {
             let links = extract_links(&self.url_input).join("\n");
@@ -301,7 +308,7 @@ impl App {
         let br = ui.interact(brect, Id::NULL.with("field_btn"), Sense::click());
         a11y(&br, &btn_label);
         let (bfill, bstroke) = if has_text {
-            (if br.hovered() { p.accent.gamma_multiply(0.88) } else { p.accent }, Stroke::NONE)
+            (if br.hovered() { p.button.gamma_multiply(0.88) } else { p.button }, Stroke::NONE)
         } else {
             (if br.hovered() { p.accent.gamma_multiply(0.12) } else { Color32::TRANSPARENT }, Stroke::new(1.0, p.accent.gamma_multiply(0.5)))
         };
@@ -310,7 +317,7 @@ impl App {
         ui.painter().galley(brect.center() - bgh / 2.0, bg_btn, p.accent);
         let br = br.on_hover_text(if has_text { "Add these links to the download list" } else { "Add every link on the clipboard (one or many)" });
         let te = egui::TextEdit::singleline(&mut self.url_input)
-            .hint_text("Paste one or more links here")
+            .hint_text("Paste links or magnet links here")
             .frame(Frame::NONE)
             .font(FontId::proportional(14.5))
             .align(Align2::LEFT_CENTER);
@@ -374,6 +381,20 @@ impl App {
             self.form = Some(self.blank_form(String::new()));
             ui.close();
         }
+        if item(ui, "Open Torrent File…", "⌘O") {
+            ui.close();
+            self.pick_torrent_file();
+        }
+        ui.menu_button("Create Torrent From", |ui| {
+            if ui.button("File…").clicked() {
+                ui.close();
+                self.open_create_torrent(false);
+            }
+            if ui.button("Folder…").clicked() {
+                ui.close();
+                self.open_create_torrent(true);
+            }
+        });
         if item(ui, "Grab Links from a Web Page…", "⇧⌘G") {
             self.open_grab("");
             ui.close();

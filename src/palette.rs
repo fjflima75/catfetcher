@@ -18,6 +18,8 @@ pub enum Cmd {
     NewTask,
     PasteClipboard,
     GrabLinks,
+    OpenTorrent,
+    CreateTorrent(bool),
     ImportLinks,
     ExportLinks,
     StartAll,
@@ -55,6 +57,9 @@ impl App {
         add(Cmd::NewTask, "New download…", "Actions", "⌘N");
         add(Cmd::PasteClipboard, "Add links from clipboard", "Actions", "⌘V");
         add(Cmd::GrabLinks, "Grab links from a web page…", "Actions", "⇧⌘G");
+        add(Cmd::OpenTorrent, "Open a torrent file…", "Actions", "⌘O");
+        add(Cmd::CreateTorrent(false), "Create a torrent from a file…", "Actions", "");
+        add(Cmd::CreateTorrent(true), "Create a torrent from a folder…", "Actions", "");
         add(Cmd::ImportLinks, "Import links from a file…", "Actions", "");
         add(Cmd::ExportLinks, "Export all links to Downloads", "Actions", "");
         add(Cmd::StartAll, "Resume all downloads", "Actions", "");
@@ -93,6 +98,8 @@ impl App {
             Cmd::NewTask => self.form = Some(self.blank_form(String::new())),
             Cmd::PasteClipboard => self.paste_from_clipboard(),
             Cmd::GrabLinks => self.open_grab(""),
+            Cmd::OpenTorrent => self.pick_torrent_file(),
+            Cmd::CreateTorrent(folder) => self.open_create_torrent(folder),
             Cmd::ImportLinks => self.import_links_file(),
             Cmd::ExportLinks => match self.export_list() {
                 Some(p) => self.toast(crate::features::ToastKind::Success, format!("Saved {}", p.display())),

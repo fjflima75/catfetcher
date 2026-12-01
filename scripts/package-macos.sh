@@ -5,6 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
 export MACOSX_DEPLOYMENT_TARGET=11.0
+# Keep this computer's folder names (and so the account name) out of the published binary.
+export CARGO_ENCODED_RUSTFLAGS=$(printf '%s\x1f%s\x1f%s\x1f%s\x1f%s' "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" "--remap-path-prefix=$HOME/.rustup=/rustup" "--remap-path-prefix=$PWD=." "-C" "strip=symbols")
 for t in aarch64-apple-darwin x86_64-apple-darwin; do cargo build --release --target "$t"; done
 
 D=target/dist; APP=$D/CatFetcher.app

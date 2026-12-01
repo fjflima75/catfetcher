@@ -29,7 +29,7 @@ pub mod tokens {
     pub const NAV_ITEM_H: f32 = 28.0;
 }
 
-/// Colour roles. Text colours meet WCAG AA (4.5:1) on the surfaces they're used on.
+/// Colour roles. `contrast_tests` measures the text colours against the surfaces (4.5:1).
 #[derive(Clone, Copy)]
 pub struct Pal {
     pub dark: bool,
@@ -51,6 +51,9 @@ pub struct Pal {
     pub success: Color32,
     pub warning: Color32,
     pub danger: Color32,
+    pub violet: Color32,
+    /// Fill behind white text (buttons, badges).
+    pub button: Color32,
     pub track: Color32,
 }
 
@@ -68,14 +71,16 @@ pub fn pal(dark: bool) -> Pal {
             border: Color32::from_rgb(54, 57, 64),
             text: Color32::from_rgb(236, 237, 240),
             sub: Color32::from_rgb(166, 170, 180),
-            faint: Color32::from_rgb(124, 128, 138),
+            faint: Color32::from_rgb(150, 154, 164),
             accent: Color32::from_rgb(64, 150, 255),
             accent_text: Color32::from_rgb(120, 182, 255),
             field: Color32::from_rgb(22, 23, 26),
             field_border: Color32::from_rgb(66, 69, 77),
             success: Color32::from_rgb(70, 196, 128),
             warning: Color32::from_rgb(240, 176, 64),
-            danger: Color32::from_rgb(255, 112, 104),
+            danger: Color32::from_rgb(255, 120, 112),
+            violet: Color32::from_rgb(184, 150, 248),
+            button: Color32::from_rgb(24, 108, 224),
             track: Color32::from_rgb(58, 61, 68),
         }
     } else {
@@ -91,14 +96,16 @@ pub fn pal(dark: bool) -> Pal {
             border: Color32::from_rgb(214, 217, 223),
             text: Color32::from_rgb(24, 25, 28),
             sub: Color32::from_rgb(92, 96, 106),
-            faint: Color32::from_rgb(128, 132, 142),
+            faint: Color32::from_rgb(96, 100, 110),
             accent: Color32::from_rgb(10, 112, 245),
-            accent_text: Color32::from_rgb(8, 96, 214),
+            accent_text: Color32::from_rgb(8, 92, 208),
             field: Color32::WHITE,
             field_border: Color32::from_rgb(190, 193, 199),
-            success: Color32::from_rgb(18, 128, 76),
-            warning: Color32::from_rgb(176, 104, 0),
-            danger: Color32::from_rgb(200, 44, 36),
+            success: Color32::from_rgb(14, 112, 64),
+            warning: Color32::from_rgb(140, 82, 0),
+            danger: Color32::from_rgb(190, 38, 30),
+            violet: Color32::from_rgb(116, 62, 190),
+            button: Color32::from_rgb(10, 108, 236),
             track: Color32::from_rgb(222, 225, 231),
         }
     }
@@ -206,6 +213,7 @@ pub enum Glyph {
     Chart,
     Inbox,
     Down,
+    Up,
     Clock,
     Check,
     Alert,
@@ -338,6 +346,11 @@ pub fn paint_glyph(ui: &Ui, rect: Rect, g: Glyph, color: Color32) {
             p.line_segment([pos2(c.x + 4.0, c.y - 0.5), pos2(c.x, c.y + 3.5)], s);
             p.line_segment([pos2(c.x - 5.5, c.y + 6.0), pos2(c.x + 5.5, c.y + 6.0)], s);
         }
+        Glyph::Up => {
+            p.line_segment([pos2(c.x, c.y + 6.0), pos2(c.x, c.y - 5.0)], s);
+            p.line_segment([pos2(c.x - 4.0, c.y - 1.5), pos2(c.x, c.y - 5.5)], s);
+            p.line_segment([pos2(c.x + 4.0, c.y - 1.5), pos2(c.x, c.y - 5.5)], s);
+        }
         Glyph::Clock => {
             p.circle_stroke(c, 6.2, s);
             p.line_segment([c, c + vec2(0.0, -3.8)], s);
@@ -380,7 +393,7 @@ pub fn paint_glyph(ui: &Ui, rect: Rect, g: Glyph, color: Color32) {
 pub fn round_button(ui: &mut Ui, rect: Rect, id: Id, g: Glyph, p: &Pal, filled: bool) -> egui::Response {
     let r = ui.interact(rect, id, Sense::click());
     let (fill, fg) = if filled {
-        (if r.hovered() { p.accent.gamma_multiply(0.85) } else { p.accent }, Color32::WHITE)
+        (if r.hovered() { p.button.gamma_multiply(0.85) } else { p.button }, Color32::WHITE)
     } else {
         (if r.hovered() { p.hover } else { Color32::TRANSPARENT }, if r.hovered() { p.text } else { p.sub })
     };
@@ -424,7 +437,7 @@ pub fn count_badge(ui: &Ui, right_center: egui::Pos2, n: usize, bg: Color32, fg:
 }
 
 pub fn primary_button(text: impl Into<String>, p: &Pal) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.into()).color(Color32::WHITE).strong()).fill(p.accent).min_size(vec2(96.0, 28.0))
+    egui::Button::new(RichText::new(text.into()).color(Color32::WHITE).strong()).fill(p.button).min_size(vec2(96.0, 28.0))
 }
 
 /// Uppercase section heading used in the sidebar, menus and Insights.
@@ -559,5 +572,38 @@ mod cat_tests {
         // With a limit, running at the limit is full pace.
         assert_eq!(super::cat_pace(100_000.0, 100_000), 1.0);
         assert!((super::cat_pace(50_000.0, 100_000) - 0.5).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::*;
+    fn lum(c: Color32) -> f64 {
+        let f = |v: u8| {
+            let x = v as f64 / 255.0;
+            if x <= 0.03928 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+    }
+    fn ratio(a: Color32, b: Color32) -> f64 {
+        let (x, y) = (lum(a).max(lum(b)), lum(a).min(lum(b)));
+        (x + 0.05) / (y + 0.05)
+    }
+    #[test]
+    fn palette_text_reaches_4_5_to_1() {
+        for dark in [false, true] {
+            let p = pal(dark);
+            let texts = [("text", p.text), ("sub", p.sub), ("faint", p.faint), ("accent_text", p.accent_text), ("success", p.success), ("warning", p.warning), ("danger", p.danger), ("violet", p.violet)];
+            for (n, t) in texts {
+                for (s, surface) in [("bg", p.bg), ("sidebar", p.sidebar), ("card", p.card)] {
+                    let r = ratio(t, surface);
+                    assert!(r >= 4.5, "{n} on {s} (dark {dark}) is {r:.2}");
+                }
+            }
+            assert!(ratio(Color32::WHITE, p.button) >= 4.5, "button dark {dark} {:.2}", ratio(Color32::WHITE, p.button));
+        }
+        for k in crate::grab::Kind::ALL {
+            assert!(ratio(Color32::WHITE, k.color()) >= 4.5, "{:?}", k);
+        }
     }
 }

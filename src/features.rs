@@ -93,7 +93,9 @@ impl App {
             }
             if let Some(pos) = self.st.tasks.iter().position(|t| t.id == *id) {
                 let mut t = self.st.tasks.remove(pos);
-                if matches!(t.status, Status::Active | Status::Queued) {
+                if t.status == Status::Seeding {
+                    t.status = Status::Finished;
+                } else if matches!(t.status, Status::Active | Status::Queued) {
                     t.status = Status::Paused;
                 }
                 kept.push((pos, t));
@@ -112,6 +114,8 @@ impl App {
         }
         let n = kept.len();
         let text = if n == 1 { format!("Removed {}", kept[0].1.display_name()) } else { format!("Removed {} downloads", n) };
+        self.expire_undo_now();
+        self.undo_at = Instant::now();
         // Positions were taken one by one from a shrinking list; restoring in reverse order is exact.
         self.undo_buf = Some(kept);
         self.toast = Some(Toast::new(ToastKind::Info, text).with_undo());
@@ -131,13 +135,15 @@ impl App {
 
     /// When the undo window has passed, clean up partial files of removed unfinished downloads.
     pub fn expire_undo(&mut self) {
-        let undo_alive = self.toast.as_ref().map(|t| t.undo && !t.expired()).unwrap_or(false);
-        if undo_alive {
-            return;
+        if self.undo_at.elapsed() > Duration::from_secs(8) {
+            self.expire_undo_now();
         }
+    }
+
+    pub fn expire_undo_now(&mut self) {
         if let Some(kept) = self.undo_buf.take() {
             for (_, t) in kept {
-                if t.status != Status::Finished {
+                if !t.is_done() && t.torrent.is_none() {
                     let _ = std::fs::remove_file(expand_home(&t.folder).join(format!("{}.sfpart", t.display_name())));
                 }
             }
@@ -265,7 +271,7 @@ pub fn finished_per_day(tasks: &[Task], days: usize, now: chrono::DateTime<chron
             let day = today - chrono::Duration::days(back as i64);
             let mut files = 0;
             let mut bytes = 0;
-            for t in tasks.iter().filter(|t| t.status == Status::Finished) {
+            for t in tasks.iter().filter(|t| t.is_done()) {
                 if let Some(c) = t.completed.and_then(|c| chrono::Local.timestamp_opt(c, 0).single()) {
                     if c.date_naive() == day {
                         files += 1;
@@ -281,7 +287,7 @@ pub fn finished_per_day(tasks: &[Task], days: usize, now: chrono::DateTime<chron
 /// Finished bytes grouped by file type, largest first.
 pub fn bytes_by_type(tasks: &[Task]) -> Vec<(crate::grab::Kind, u64, usize)> {
     let mut out: Vec<(crate::grab::Kind, u64, usize)> = Vec::new();
-    for t in tasks.iter().filter(|t| t.status == Status::Finished) {
+    for t in tasks.iter().filter(|t| t.is_done()) {
         let k = crate::grab::kind_of(&t.extension());
         match out.iter_mut().find(|x| x.0 == k) {
             Some(x) => {

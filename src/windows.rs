@@ -14,6 +14,8 @@ impl App {
         self.bandwidth_window(ctx, p);
         self.info_window(ctx, p);
         self.grab_window(ctx, p);
+        self.add_torrent_window(ctx, p);
+        self.create_torrent_window(ctx, p);
         self.delete_window(ctx);
         self.toast_area(ctx, p);
     }
@@ -24,13 +26,19 @@ impl App {
         let mut submit = false;
         let mut cancel = false;
         let title = if f.edit.is_some() { "Edit Task" } else { "New Task" };
+        let danger = crate::ui::pal(self.is_dark(ctx)).danger;
+        let edited = f.edit.and_then(|id| self.task(id));
+        let original_link = edited.map(|t| t.url.clone());
+        let can_continue = edited.map(|t| t.ranges && t.downloaded > 0 && t.torrent.is_none() && !t.is_done()).unwrap_or(false);
         let tag_names: Vec<String> = self.st.settings.tags.iter().map(|t| t.name.clone()).collect();
         egui::Window::new(title)
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(480.0)
-            .anchor(Align2::CENTER_CENTER, vec2(0.0, -10.0))
+            .vscroll(true)
+            .max_height(ctx.content_rect().height() - 46.0)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
                 egui::Grid::new("taskform").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
                     ui.with_layout(Layout::top_down(Align::Min), |ui| {
@@ -43,14 +51,16 @@ impl App {
                                 egui::TextEdit::multiline(&mut f.urls)
                                     .desired_rows(if f.edit.is_some() { 1 } else { 5 })
                                     .desired_width(360.0)
-                                    .hint_text("Paste one link, or many — one per line"),
+                                    .hint_text("Paste one link, or many — one per line.\nNumbered files: https://site.com/photo[01-20].jpg"),
                             );
                         });
                         if f.edit.is_none() {
                             ui.horizontal(|ui| {
-                                let n = extract_links(&f.urls).len();
+                                let counted = crate::extras::expand_links(&f.urls);
+                                let n = counted.as_ref().map(|l| l.len()).unwrap_or(0);
                                 ui.label(
                                     RichText::new(match n {
+                                        0 if counted.is_err() => counted.clone().unwrap_err(),
                                         0 => "No links yet".to_string(),
                                         1 => "1 link".to_string(),
                                         n => format!("{} links — each becomes its own download", n),
@@ -73,7 +83,7 @@ impl App {
                         }
                     });
                     ui.end_row();
-                    let many = extract_links(&f.urls).len() > 1;
+                    let many = f.edit.is_none() && crate::extras::expand_links(&f.urls).map(|l| l.len() > 1).unwrap_or(true);
                     ui.label("Save to:");
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut f.folder).desired_width(270.0));
@@ -100,6 +110,11 @@ impl App {
                             ui.selectable_value(&mut f.start, StartMode::Scheduled, "Scheduled");
                         });
                     ui.end_row();
+                    if extract_links(&f.urls).iter().any(|l| crate::torrent::is_source(l)) {
+                        ui.label("");
+                        ui.label(RichText::new("Torrents use peers instead of threads; choose their files in Get Info.").small().weak());
+                        ui.end_row();
+                    }
                     ui.label("Split into:");
                     ui.horizontal(|ui| {
                         ui.add(egui::Slider::new(&mut f.threads, 1..=MAX_THREADS));
@@ -171,12 +186,16 @@ impl App {
                         ui.end_row();
                     });
                 });
+                if can_continue && extract_links(&f.urls).first() != original_link.as_ref() {
+                    ui.checkbox(&mut f.keep_progress, "Continue from what's already downloaded")
+                        .on_hover_text("For a link that expired. It stops if the new file has a different size; another file of exactly the same size can't be told apart.");
+                }
                 if !f.error.is_empty() {
-                    ui.colored_label(Color32::from_rgb(214, 60, 52), &f.error);
+                    ui.colored_label(danger, &f.error);
                 }
                 ui.add_space(4.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let n = extract_links(&f.urls).len();
+                ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), Layout::right_to_left(Align::Center), |ui| {
+                    let n = if f.edit.is_some() { extract_links(&f.urls).len() } else { crate::extras::expand_links(&f.urls).map(|l| l.len()).unwrap_or(0) };
                     let ok_label = if f.edit.is_some() {
                         "Apply".to_string()
                     } else if n > 1 {
@@ -185,7 +204,7 @@ impl App {
                         "Add Download".to_string()
                     };
                     let ok = egui::Button::new(RichText::new(ok_label).color(Color32::WHITE))
-                        .fill(Color32::from_rgb(24, 132, 255))
+                        .fill(Color32::from_rgb(10, 108, 236))
                         .min_size(vec2(120.0, 26.0));
                     if ui.add_enabled(n > 0, ok).clicked() {
                         submit = true;
@@ -193,6 +212,9 @@ impl App {
                     if ui.add(egui::Button::new("Cancel").min_size(vec2(80.0, 24.0))).clicked() {
                         cancel = true;
                     }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.checkbox(&mut f.open_when_done, "Open when finished");
+                    });
                 });
             });
         if submit {
@@ -220,7 +242,7 @@ impl App {
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    for (i, l) in ["General", "Speed", "Scheduler", "Tags", "Network", "Appearance"].iter().enumerate() {
+                    for (i, l) in ["General", "Speed", "Scheduler", "Tags", "Network", "Appearance", "Torrents"].iter().enumerate() {
                         ui.selectable_value(&mut tab, i, *l);
                     }
                 });
@@ -228,6 +250,7 @@ impl App {
                 let s = &mut self.st.settings;
                 match tab {
                     0 => general_tab(ui, s),
+                    6 => crate::torrentui::prefs_tab(ui, s),
                     5 => {
                         ui.label(RichText::new("Theme").strong());
                         let mut a = s.appearance();
@@ -244,7 +267,6 @@ impl App {
                         ui.add_space(8.0);
                         ui.label(RichText::new("Accessibility").strong());
                         ui.checkbox(&mut s.reduce_motion, "Reduce motion (no animations)");
-                        ui.label(RichText::new("Text and controls keep at least 4.5:1 contrast in both themes.").small().weak());
                     }
                     1 => {
                         ui.radio_value(&mut s.speed_mode, SpeedMode::None, "No limitations");
@@ -292,6 +314,7 @@ impl App {
                                     s.http_proxy_enabled,
                                     egui::TextEdit::singleline(&mut s.http_proxy).hint_text("e.g. example.com:8080").desired_width(240.0),
                                 );
+                                ui.label(RichText::new("Torrents don't use this proxy: they always connect directly.").small().weak());
                                 if s.http_proxy_enabled {
                                     if let Some(problem) = proxy_problem(&s.http_proxy) {
                                         ui.colored_label(Color32::from_rgb(176, 104, 0), problem);
@@ -415,7 +438,7 @@ impl App {
                 fmt_speed(self.total_speed()),
                 fmt_speed(avg),
                 fmt_speed(max),
-                if self.global.rate() == 0 { "none".to_string() } else { fmt_speed(self.global.rate() as f64) }
+                if self.limit_bps == 0 { "none".to_string() } else { fmt_speed(self.limit_bps as f64) }
             ));
         });
         self.show_bandwidth = open;
@@ -572,6 +595,9 @@ fn general_tab(ui: &mut Ui, s: &mut Settings) {
         ui.end_row();
         ui.label("Sleep:");
         ui.checkbox(&mut s.keep_awake, "Keep the Mac awake while downloading");
+        ui.end_row();
+        ui.label("Zip files:");
+        ui.checkbox(&mut s.auto_extract, "Extract them when they finish (the zip is kept)");
         ui.end_row();
         ui.label("On completing all downloads:");
         egui::ComboBox::from_id_salt("alldone")
