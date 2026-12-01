@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CatFetcher: a free download manager for macOS and Linux</title>
+<meta name="description" content="Native, open-source download manager written in Rust. Splits files across up to 20 threads.">
+<link rel="icon" href="icon.png">
+<meta property="og:title" content="CatFetcher">
+<meta property="og:description" content="A free, open-source download manager for macOS and Linux.">
+<meta property="og:image" content="https://fjflima75.github.io/catfetcher/screenshots/main.png">
+<style>
+@font-face{font-family:Bricolage;src:url(fonts/bricolage.woff2) format("woff2");font-weight:200 800;font-display:swap}
+:root{--night:#17113a;--dusk:#3d2b84;--cat:#15121d;--moon:#ffe196;--eye:#c4f25c;--blue:#1668d6;--paper:#f5f4fb;--ink:#1d1938;--soft:#524d73}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+h1,h2,h3{font-family:Bricolage,sans-serif;line-height:1.05;letter-spacing:-.02em;margin:0 0 .5em;text-wrap:balance}
+h1{font-size:clamp(2.7rem,8vw,5rem);font-weight:750}
+h2{font-size:clamp(2rem,4.5vw,2.9rem);font-weight:700}
+h3{font-size:1.35rem;font-weight:650}
+img{max-width:100%;height:auto;display:block}
+a{color:var(--blue)}
+:focus-visible{outline:3px solid var(--eye);outline-offset:3px}
+.wrap{max-width:1000px;margin:auto;padding:0 22px}
+.night{background:linear-gradient(var(--dusk),var(--night));color:#fff;text-align:center;position:relative;overflow:hidden}
+.night a{color:#fff}
+.sky{position:absolute;inset:0;pointer-events:none;background:
+ radial-gradient(circle at 9% 12%,#fff9 0 3px,#0000 4px),radial-gradient(circle at 27% 5%,#fff8 0 2px,#0000 3px),
+ radial-gradient(circle at 70% 8%,#fff8 0 2px,#0000 3px),radial-gradient(circle at 92% 34%,#fff9 0 3px,#0000 4px),radial-gradient(circle at 5% 42%,#fff7 0 2px,#0000 3px)}
+.hero{padding-top:56px;position:relative}
+.lede{font-size:1.2rem;max-width:34em;margin:0 auto 24px;color:#e4dfff}
+.btn{display:inline-block;background:var(--blue);color:#fff;text-decoration:none;font-weight:650;padding:13px 26px;border-radius:12px}
+.btn:hover{background:#0f57b8}
+.sub{font-size:.94rem;color:#cfc8f5;margin:14px 0 0}
+.fetch{max-width:720px;margin:34px auto 0;padding-bottom:30px}
+.peek{display:block;width:230px;margin:0 auto -24px;position:relative;z-index:1}
+.moon{position:absolute;top:34px;right:8%;width:64px;height:64px;border-radius:50%;box-shadow:-17px 11px 0 var(--moon);transform:translate(17px,-11px) scale(.8)}
+#pupils{transition:transform .2s}
+.bar{display:flex;height:46px;border-radius:14px;overflow:hidden;background:var(--cat);border:5px solid var(--cat)}
+canvas{width:100%;height:100%;display:block}
+.status{display:flex;justify-content:space-between;gap:12px;align-items:center;margin-top:12px;font-size:.92rem;text-align:left;font-variant-numeric:tabular-nums}
+button{font:inherit;background:none;color:var(--moon);border:1.5px solid #ffe19688;border-radius:9px;padding:5px 14px;cursor:pointer;white-space:nowrap}
+.shot{margin:26px auto -1px;width:min(100%,900px);border-radius:14px 14px 0 0;box-shadow:0 -10px 50px #0007}
+section{padding:76px 0 0}
+.row{display:grid;grid-template-columns:1fr 1.5fr;gap:44px;align-items:center}
+.row img{border-radius:12px;border:1px solid #d9d5ee;box-shadow:0 18px 40px #2a1f6026}
+.row p{color:var(--soft)}
+.three{display:grid;grid-template-columns:repeat(3,1fr);gap:30px;margin-top:20px}
+.three div{border-top:4px solid var(--dusk);padding-top:16px}
+dl{display:grid;grid-template-columns:auto 1fr;gap:12px 20px;margin:0}
+dd{margin:0;align-self:center}
+kbd{font:600 .95rem ui-monospace,Menlo,monospace;background:#fff;border:1px solid #cbc6e6;border-bottom-width:3px;border-radius:8px;padding:3px 11px;display:inline-block;min-width:3.4em;text-align:center}
+.honest{max-width:680px}
+.honest li{margin-bottom:10px}
+code{display:block;background:var(--cat);color:var(--eye);padding:14px 16px;border-radius:10px;overflow-wrap:anywhere;font-size:.9rem}
+.end{margin-top:86px;padding:60px 22px 34px}
+.end small{display:block;margin-top:44px;color:#cfc8f5}
+@media(max-width:720px){.row,.three{grid-template-columns:1fr;gap:20px}section{padding-top:56px}.peek{width:180px;margin-bottom:-19px}.moon{top:8px;right:6%;transform:scale(.55)}}
+</style>
+</head>
+<body>
+<header class="night">
+<div class="sky"><div class="moon"></div></div>
+<div class="wrap hero">
+<h1>Your files, fetched.</h1>
+<p class="lede">CatFetcher is a native download manager for macOS and Linux, written in Rust. It's free and open source.</p>
+<a class="btn" href="https://github.com/fjflima75/catfetcher/releases/latest">Download for macOS</a>
+<p class="sub">macOS 11 or later, Apple Silicon and Intel. <a href="https://github.com/fjflima75/catfetcher">View the source</a></p>
+<div class="fetch">
+<svg class="peek" viewBox="160 215 810 575" role="img" aria-label="A black cat peeking over the download bar">
+<path d="M740 635C860 690 940 650 932 560C925 485 850 450 798 462" fill="none" stroke="#15121d" stroke-width="60" stroke-linecap="round"/>
+<path fill="#15121d" d="M277 511L317 225L475 402ZM549 402L707 225L747 511Z"/>
+<path fill="#ad5377" d="M317 461L333 297L430 410ZM594 410L691 297L707 461Z"/>
+<ellipse cx="512" cy="612" rx="261" ry="218" fill="#15121d"/>
+<g fill="#c4f25c"><ellipse cx="415" cy="598" rx="74" ry="54"/><ellipse cx="609" cy="598" rx="74" ry="54"/></g>
+<g id="pupils" fill="#0b0910"><ellipse cx="446" cy="606" rx="13" ry="42"/><ellipse cx="640" cy="606" rx="13" ry="42"/></g>
+<path d="M338 586L490 573M532 586L684 573" stroke="#08070c" stroke-width="17" stroke-linecap="round"/>
+<path fill="#dc6e95" d="M486 671H538L512 701Z"/>
+<path d="M174 660L369 686M184 722L369 706M850 660L655 686M840 722L655 706" stroke="#b9b4c9" stroke-width="11" stroke-linecap="round"/>
+<g fill="#15121d"><ellipse cx="307" cy="752" rx="77" ry="38"/><ellipse cx="717" cy="752" rx="77" ry="38"/></g>
+<path d="M271 762V784M307 762V784M343 762V784M681 762V784M717 762V784M753 762V784" stroke="#454153" stroke-width="9" stroke-linecap="round"/>
+</svg>
+<div class="bar"><canvas id="c" width="1000" height="40" role="img" aria-label="Animation of a file downloading in several parts at once"></canvas></div>
+<div class="status"><span id="s">When one part finishes, its thread takes half of the largest part left. (Simulation)</span><button id="again" type="button">Replay</button></div>
+</div>
+<img class="shot" src="screenshots/main.png" width="1628" height="962" alt="CatFetcher main window showing the download list and sidebar">
+</div>
+</header>
+<main class="wrap">
+<section class="row">
+<div><h2>No thread sits idle</h2><p>Each file can use up to 20 threads. Parts are split again as others finish. Pause, resume, automatic retry, speed limits, a scheduler and SHA-256 or MD5 checks are built in.</p></div>
+<img src="screenshots/dark.png" width="1628" height="962" loading="lazy" alt="CatFetcher in dark mode">
+</section>
+<section class="row">
+<div><h2>See where it all went</h2><p>Insights shows total downloaded, average speed, success rate, files per day, space by type and top websites.</p></div>
+<img src="screenshots/insights.png" width="1628" height="962" loading="lazy" alt="Insights view with download statistics">
+</section>
+<section>
+<h2>From link to library</h2>
+<div class="three">
+<div><h3>Grab Links</h3><p>Give it a web page. It collects the file links and sorts them into videos, music, pictures, documents and more.</p></div>
+<div><h3>Paste, drop or import</h3><p>Add many links at once, watch the clipboard, or import from .txt, .html, .csv and .md files.</p></div>
+<div><h3>Stay organised</h3><p>Files get tagged by type. Add your own tags, favourites and saved views.</p></div>
+</div>
+</section>
+<section class="row">
+<div><h2>Hands on the keyboard</h2><p>The command palette searches actions, views, tags and downloads.</p></div>
+<dl>
+<dt><kbd>⌘K</kbd></dt><dd>Open the command palette</dd>
+<dt><kbd>⌘V</kbd></dt><dd>Add links from the clipboard</dd>
+<dt><kbd>Space</kbd></dt><dd>Start or stop selected downloads</dd>
+<dt><kbd>⌘Z</kbd></dt><dd>Undo removing a download</dd>
+</dl>
+</section>
+<section class="honest">
+<h2>Before you install</h2>
+<ul>
+<li>Apple hasn't notarized the app yet, so macOS blocks it the first time. The <a href="https://github.com/fjflima75/catfetcher#install">install guide</a> explains how to open it.</li>
+<li>There's no BitTorrent support.</li>
+<li>Your list and settings stay on your computer. Passwords for protected downloads are saved <strong>without encryption</strong>.</li>
+</ul>
+<h3>Linux, or build it yourself</h3>
+<p>With Rust installed:</p>
+<code>git clone https://github.com/fjflima75/catfetcher.git &amp;&amp; cd catfetcher &amp;&amp; cargo build --release</code>
+<p>Linux also needs your distribution's X11 or Wayland development libraries.</p>
+</section>
+</main>
+<footer class="night end">
+<h2>Let the cat fetch it.</h2>
+<a class="btn" href="https://github.com/fjflima75/catfetcher/releases/latest">Download for macOS</a>
+<small>Built by <a href="https://github.com/fjflima75">@fjflima75</a> together with Claude (Anthropic). <a href="https://github.com/fjflima75/catfetcher/blob/main/LICENSE">MIT License</a>.</small>
+</footer>
+<script>
+(()=>{const x=c.getContext('2d'),N=8,W=1000;let parts,t,raf;
+function reset(){parts=[];t=[];for(let i=0;i<N;i++){const p={a:i*W/N,pos:i*W/N,b:(i+1)*W/N,v:.5+((i*5)%8)*.17};parts.push(p);t.push(p)}}
+function draw(){x.fillStyle='#2b2544';x.fillRect(0,0,W,40);x.fillStyle='#2791ff';for(const p of parts)x.fillRect(p.a,0,p.pos-p.a,40);x.fillStyle='#15121d';for(const p of parts)if(p.a)x.fillRect(p.a-2,0,4,40);x.fillStyle='#c4f25c';for(const p of t)if(p&&p.pos<p.b)x.fillRect(p.pos-3,0,3,40)}
+function watch(){let d=0;for(const p of parts)d+=p.pos-p.a;pupils.style.transform=`translateX(${(d/W*62-52).toFixed(1)}px)`}
+function step(){let busy=false;t.forEach((p,i)=>{if(!p)return;p.pos=Math.min(p.b,p.pos+p.v);if(p.pos<p.b){busy=true;return}
+let big=null;for(const q of t)if(q&&q.b-q.pos>24&&(!big||q.b-q.pos>big.b-big.pos))big=q;
+if(big){const m=(big.pos+big.b)/2,n={a:m,pos:m,b:big.b,v:p.v};big.b=m;parts.push(n);t[i]=n;busy=true}else t[i]=null});draw();watch();if(busy)raf=requestAnimationFrame(step)}
+function run(){cancelAnimationFrame(raf);reset();raf=requestAnimationFrame(step)}
+again.onclick=run;
+if(matchMedia('(prefers-reduced-motion: reduce)').matches){reset();parts.forEach(p=>p.pos=p.a+(p.b-p.a)*p.v/1.8);draw()}else run()})();
+</script>
+</body>
+</html>
